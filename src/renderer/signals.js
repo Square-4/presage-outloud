@@ -54,7 +54,7 @@ class LiveSource extends Emitter {
     // 640x480 by default, which keeps frame copies light on an older laptop.
     this.stream = await navigator.mediaDevices.getUserMedia({
       audio: false,
-      video: { width: { ideal: this.opts.width }, height: { ideal: this.opts.height }, frameRate: { ideal: 30, min: 24 } },
+      video: { width: { ideal: this.opts.width }, height: { ideal: this.opts.height }, frameRate: { ideal: 30 } },
     });
     this.emit('stream', this.stream);
 

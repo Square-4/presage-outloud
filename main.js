@@ -111,7 +111,7 @@ function createWindow() {
   if (process.env.OUTLOUD_SMOKE === '1') {
     win.webContents.on('did-finish-load', async () => {
       await new Promise((r) => setTimeout(r, 1500));
-      const r = await win.webContents.executeJavaScript(`(async () => ({
+      const r = await win.webContents.executeJavaScript(`(async () => (window.outloudHost.log({ ev: 'smoke-log' }), {
         hostBridge: typeof window.outloudHost === 'object',
         sdkBridge: typeof window.__smartspectraBridge === 'object',
         decks: document.querySelectorAll('.deck').length,
