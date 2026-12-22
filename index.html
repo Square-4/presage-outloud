@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; worker-src 'self' blob:; media-src 'self' blob: mediastream:;">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Out Loud</title>
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><span class="brand-mark" aria-hidden="true"></span>Out Loud</div>
+    <div class="topbar-mid" id="topbar-mid"></div>
+    <div class="topbar-right">
+      <span class="chip" id="chip-source">Camera off</span>
+      <button class="link" id="btn-privacy" type="button">Your data</button>
+    </div>
+  </header>
+
+  <div id="banner" class="banner" hidden></div>
+
+  <!-- HOME ------------------------------------------------------------------------- -->
+  <main id="screen-home" class="screen">
+    <section class="hero">
+      <h1>Flashcards that stay hidden<br>until you <em>say the answer</em>.</h1>
+      <p class="lede">Answer each card out loud (or mouth it in a silent library). Out Loud watches your lips
+        through the Presage SmartSpectra SDK, reveals the answer when you finish, and reads the smile you make
+        when you were right. No microphone, no typing, no clicking.</p>
+      <ol class="how">
+        <li><b>Say it.</b> The answer is fogged. Speak or mouth your answer.</li>
+        <li><b>See it.</b> Stop talking and the fog clears.</li>
+        <li><b>Smile if you got it.</b> No smile in six seconds and the card comes back later.</li>
+      </ol>
+    </section>
+
+    <section class="home-grid">
+      <div class="panel">
+        <h2>Pick a deck</h2>
+        <div id="deck-list" class="deck-list"></div>
+        <p class="small muted">Decks are plain text files: <code>question | answer</code>, one per line.
+          <button class="link" id="btn-open-decks" type="button">Open the decks folder</button></p>
+      </div>
+
+      <div class="panel consent" id="consent">
+        <h2>Before the camera turns on</h2>
+        <ul class="facts">
+          <li><b>Camera only, only while you study.</b> The light goes off when you finish or close the app.</li>
+          <li><b>Never the microphone.</b> Out Loud never asks for it. Speaking is read from your lips.</li>
+          <li><b>Video stays on this computer.</b> The SmartSpectra SDK analyses frames on-device; Out Loud
+            stores no images, no video and no face data.</li>
+          <li><b>What is saved:</b> only which cards you knew and when each is due again.
+            Delete it any time under <i>Your data</i>.</li>
+          <li><b>Network:</b> the SDK checks your Presage API key with Presage's servers. SDK telemetry is
+            <span id="consent-telemetry">off</span>. No AI service is used.</li>
+        </ul>
+        <div class="actions">
+          <button id="btn-camera" class="primary" type="button">Turn on camera and calibrate</button>
+          <button id="btn-sim" class="secondary" type="button" hidden>Try with simulated signals</button>
+          <button id="btn-keys" class="ghost" type="button">Study with keys only (no camera)</button>
+        </div>
+        <p class="small muted" id="consent-note"></p>
+      </div>
+    </section>
+  </main>
+
+  <!-- CALIBRATION ------------------------------------------------------------------ -->
+  <main id="screen-calib" class="screen" hidden>
+    <div class="calib">
+      <div class="calib-cam">
+        <video id="calib-video" autoplay playsinline muted></video>
+        <div class="cam-hint" id="calib-hint">Starting the camera...</div>
+        <div class="sim-note" id="calib-sim" hidden>SIMULATED: hold <kbd>T</kbd> to talk, <kbd>S</kbd> to smile</div>
+      </div>
+      <div class="calib-side">
+        <h2>Fifteen seconds to learn your face</h2>
+        <p class="muted">Everyone's lips move differently. Out Loud measures yours once, keeps the three
+          thresholds in memory and forgets them when you close the app.</p>
+        <ol class="phases" id="phases"></ol>
+        <div class="say" id="calib-say">Waiting for the first face measurements...</div>
+        <div class="meters">
+          <div class="meter"><span>Lips</span><canvas id="calib-lips" width="300" height="44"></canvas></div>
+          <div class="meter"><span>Smile</span><div class="bar"><div id="calib-smile"></div></div></div>
+        </div>
+        <div class="actions" id="calib-actions">
+          <button class="ghost" id="btn-calib-cancel" type="button">Cancel</button>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <!-- STUDY ------------------------------------------------------------------------ -->
+  <main id="screen-study" class="screen" hidden>
+    <div class="study">
+      <section class="stage">
+        <div class="dots" id="dots"></div>
+        <article class="card" id="card">
+          <div class="card-rule"></div>
+          <div class="card-q" id="card-q"></div>
+          <div class="card-a" id="card-a">
+            <div class="answer-text" id="card-answer"></div>
+            <div class="fog" id="fog"><span id="fog-label">Say it first</span></div>
+          </div>
+          <div class="stamp" id="stamp"></div>
+        </article>
+        <div class="prompt" id="prompt"></div>
+        <div class="grade" id="grade" hidden>
+          <svg viewBox="0 0 64 64" class="ring" aria-hidden="true">
+            <circle cx="32" cy="32" r="28" class="ring-bg"/>
+            <circle cx="32" cy="32" r="28" class="ring-time" id="ring-time"/>
+            <circle cx="32" cy="32" r="22" class="ring-smile" id="ring-smile"/>
+          </svg>
+          <div><b id="grade-title">Smile if you got it</b><br><span class="muted" id="grade-sub">or press Y / N</span></div>
+        </div>
+      </section>
+
+      <aside class="side">
+        <div class="cam">
+          <video id="study-video" autoplay playsinline muted></video>
+          <div class="cam-hint" id="study-hint"></div>
+          <div class="sim-note" id="study-sim" hidden>SIMULATED: hold <kbd>T</kbd> talk, <kbd>S</kbd> smile</div>
+        </div>
+        <div class="sig">
+          <div class="sig-row"><span>Lips moving</span><canvas id="study-lips" width="220" height="40"></canvas></div>
+          <div class="sig-row"><span>SDK talking flag</span><span class="dot" id="dot-talk"></span></div>
+          <div class="sig-row"><span>Smile</span><div class="bar"><div id="study-smile"></div></div></div>
+          <div class="sig-row small muted" id="sig-source">Signals: none</div>
+        </div>
+        <div class="privacy-mini small" id="privacy-mini"></div>
+        <div class="keys small muted">
+          <kbd>Space</kbd> reveal · <kbd>Y</kbd> got it · <kbd>N</kbd> again · <kbd>D</kbd> numbers · <kbd>Esc</kbd> finish
+        </div>
+        <pre class="debug small" id="debug" hidden></pre>
+      </aside>
+    </div>
+  </main>
+
+  <!-- SUMMARY ---------------------------------------------------------------------- -->
+  <main id="screen-summary" class="screen" hidden>
+    <div class="summary panel">
+      <h1 id="sum-title">Session done</h1>
+      <div class="sum-stats" id="sum-stats"></div>
+      <div id="sum-list"></div>
+      <div class="actions">
+        <button class="primary" id="btn-again" type="button">Another round</button>
+        <button class="ghost" id="btn-home" type="button">Back to decks</button>
+      </div>
+    </div>
+  </main>
+
+  <!-- PRIVACY ---------------------------------------------------------------------- -->
+  <dialog id="privacy">
+    <h2>Your data in Out Loud</h2>
+    <ul class="facts" id="privacy-facts"></ul>
+    <p class="small muted" id="privacy-path"></p>
+    <div class="actions">
+      <button class="danger" id="btn-delete" type="button">Delete my saved progress</button>
+      <button class="ghost" id="btn-privacy-close" type="button">Close</button>
+    </div>
+    <p class="small" id="privacy-result"></p>
+  </dialog>
+
+  <script src="./dist/renderer.js"></script>
+</body>
+</html>

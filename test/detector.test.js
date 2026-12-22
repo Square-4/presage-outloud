@@ -1,0 +1,134 @@
+const test = require('node:test');
+const assert = require('node:assert');
+const { SignalState, Calibration, CardFlow, mouthFeatures } = require('../src/renderer/detector');
+
+// synthetic landmark set: eye distance 0.16, lip gap and mouth width in eye-distance units
+function points(gap, width = 0.5) {
+  const p = new Array(468).fill({ x: 0.5, y: 0.5 });
+  p[33] = { x: 0.42, y: 0.4 }; p[263] = { x: 0.58, y: 0.4 };
+  p[13] = { x: 0.5, y: 0.6 - (gap * 0.16) / 2 }; p[14] = { x: 0.5, y: 0.6 + (gap * 0.16) / 2 };
+  p[61] = { x: 0.5 - (width * 0.16) / 2, y: 0.6 }; p[291] = { x: 0.5 + (width * 0.16) / 2, y: 0.6 };
+  return p;
+}
+const us = (s) => Math.round(s * 1e6);
+function packet(t0, n, gapFn, extra = {}) {
+  const landmarks = [];
+  for (let i = 0; i < n; i++) { const t = t0 + i / 30; landmarks.push({ value: points(gapFn(t), extra.width), timestamp: us(t) }); }
+  const face = { landmarks };
+  if (extra.happy != null) face.expression = [{ timestamp: us(t0 + n / 30), scores: [{ type: 5, confidence: extra.happy }] }];
+  if (extra.talking != null) face.talking = [{ detected: extra.talking, timestamp: us(t0 + n / 30) }];
+  return { face };
+}
+const quietGap = () => 0.01;
+const speechGap = (t) => 0.02 + 0.12 * Math.abs(Math.sin(t * Math.PI * 4));
+
+test('mouth features are scale free', () => {
+  const f = mouthFeatures(points(0.2, 0.6));
+  assert.ok(Math.abs(f.mouth - 0.2) < 1e-9);
+  assert.ok(Math.abs(f.width - 0.6) < 1e-9);
+  assert.equal(mouthFeatures([{ x: 0, y: 0 }]), null);
+});
+
+test('quiet face is not speaking, moving lips are', () => {
+  const s = new SignalState();
+  for (let k = 0; k < 10; k++) s.ingest(packet(k * 0.1, 3, quietGap));
+  assert.equal(s.speaking, false);
+  for (let k = 10; k < 20; k++) s.ingest(packet(k * 0.1, 3, speechGap));
+  assert.equal(s.speaking, true);
+  for (let k = 20; k < 30; k++) s.ingest(packet(k * 0.1, 3, quietGap));
+  assert.equal(s.speaking, false);
+});
+
+test('the SDK talking flag alone also counts as speaking, briefly', () => {
+  const s = new SignalState();
+  s.ingest(packet(0, 3, quietGap, { talking: true }));
+  assert.equal(s.speaking, true);
+  s.ingest(packet(1.0, 3, quietGap, { talking: false }));
+  assert.equal(s.speaking, false);
+});
+
+test('smile from HAPPY, with mouth-width fallback when expressions stop', () => {
+  const s = new SignalState({ smileWidth: 0.56 });
+  s.ingest(packet(0, 3, quietGap, { happy: 80, width: 0.5 }));
+  assert.equal(s.smiling, true);
+  s.ingest(packet(0.2, 3, quietGap, { happy: 10, width: 0.5 }));
+  assert.equal(s.smiling, false);
+  s.ingest(packet(5, 3, quietGap, { width: 0.6 })); // no expression for 5 s: width decides
+  assert.equal(s.smiling, true);
+});
+
+test('calibration finds a speaking threshold between quiet and speech', () => {
+  const s = new SignalState();
+  const c = new Calibration();
+  let t = 0;
+  for (; t < 4; t += 0.1) { s.ingest(packet(t, 3, quietGap, { happy: 8, width: 0.5 })); c.add('quiet', s.snapshot()); }
+  for (; t < 9; t += 0.1) { s.ingest(packet(t, 3, speechGap, { happy: 10, width: 0.52 })); c.add('speak', s.snapshot()); }
+  for (; t < 12; t += 0.1) { s.ingest(packet(t, 3, quietGap, { happy: 85, width: 0.62 })); c.add('smile', s.snapshot()); }
+  const r = c.result();
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.ok(r.thresholds.speakActivity > r.stats.quietAct && r.thresholds.speakActivity < r.stats.speakAct);
+  assert.ok(r.thresholds.smileHappy > 8 && r.thresholds.smileHappy < 85);
+  assert.ok(r.thresholds.smileWidth > 0.5 && r.thresholds.smileWidth < 0.62);
+  assert.deepEqual(r.problems, []);
+});
+
+test('calibration reports when lips never moved', () => {
+  const s = new SignalState();
+  const c = new Calibration();
+  for (let t = 0; t < 9; t += 0.1) { s.ingest(packet(t, 3, quietGap)); c.add(t < 4 ? 'quiet' : 'speak', s.snapshot()); }
+  const r = c.result();
+  assert.equal(r.ok, false);
+  assert.ok(r.problems.includes('lips'));
+});
+
+function run(flow, from, to, sig, dt = 1 / 60) {
+  const events = [];
+  for (let t = from; t < to; t += dt) { const e = flow.tick(t, sig); if (e) events.push([e, +t.toFixed(2)]); }
+  return events;
+}
+
+test('card flow: speak, go quiet, answer appears, smile grades it', () => {
+  const f = new CardFlow();
+  f.begin(0);
+  assert.deepEqual(run(f, 0, 2, { face: true, speaking: false }), []);
+  const armed = run(f, 2, 3, { face: true, speaking: true });
+  assert.equal(armed[0][0], 'armed');
+  const rev = run(f, 3, 5, { face: true, speaking: false });
+  assert.equal(rev[0][0], 'revealed');
+  assert.ok(rev[0][1] >= 4.19 && rev[0][1] <= 4.25);
+  assert.equal(f.spokenFirst, true);
+  const got = run(f, 5, 6, { face: true, smiling: true });
+  assert.equal(got[0][0], 'got');
+});
+
+test('card flow: no smile within the window means again; lost face pauses the clock', () => {
+  const f = new CardFlow();
+  f.begin(0);
+  run(f, 0, 1, { face: true, speaking: true });
+  run(f, 1, 2.5, { face: true, speaking: false });
+  assert.equal(f.state, 'revealed');
+  assert.deepEqual(run(f, 2.5, 20, { face: false }), []);       // away from the camera: wait
+  const ev = run(f, 20, 27, { face: true });
+  assert.equal(ev[0][0], 'again');
+});
+
+test('card flow: brief blips do not add up while thinking', () => {
+  const f = new CardFlow();
+  f.begin(0);
+  let t = 0;
+  for (let k = 0; k < 10; k++) {                    // a 0.2 s blip every 2 s
+    run(f, t, t + 0.2, { face: true, speaking: true });
+    run(f, t + 0.2, t + 2, { face: true, speaking: false });
+    t += 2;
+  }
+  assert.equal(f.state, 'ask');
+});
+
+test('keys: reveal and grade by hand; infinite window never times out', () => {
+  const f = new CardFlow({ gradeWindowS: Infinity });
+  f.begin(0);
+  assert.equal(f.reveal(1), 'revealed');
+  assert.equal(f.spokenFirst, false);
+  assert.deepEqual(run(f, 1, 60, { face: true }, 0.2), []);
+  assert.equal(f.grade(false), 'again');
+});

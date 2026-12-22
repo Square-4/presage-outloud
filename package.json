@@ -1,0 +1,26 @@
+{
+  "name": "presage-outloud",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Out Loud: hands-free flashcards that stay hidden until you say the answer. Built on the Presage SmartSpectra SDK (talking + expression detection, no microphone).",
+  "main": "main.js",
+  "license": "MIT",
+  "scripts": {
+    "build": "node build.mjs",
+    "start": "npm run build && electron .",
+    "web": "npm run build && node tools/serve-web.mjs",
+    "test": "node --test test/",
+    "smoke": "npm run build && node tools/smoke.mjs"
+  },
+  "dependencies": {
+    "@smartspectra/node-sdk": "latest"
+  },
+  "devDependencies": {
+    "electron": "43.8.1",
+    "esbuild": "^0.25.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Square-4/presage-outloud.git"
+  }
+}

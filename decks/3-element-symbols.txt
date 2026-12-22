@@ -1,0 +1,13 @@
+# title: Element symbols that don't match the name
+# about: Latin and German leftovers in the periodic table
+Sodium | Na
+Potassium | K
+Iron | Fe
+Silver | Ag
+Gold | Au
+Lead | Pb
+Tin | Sn
+Mercury | Hg
+Copper | Cu
+Tungsten | W
+Antimony | Sb

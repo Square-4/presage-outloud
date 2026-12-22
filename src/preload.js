@@ -1,0 +1,17 @@
+// preload.js: bundled by esbuild into dist/preload.js (sandboxed preloads cannot require
+// files at runtime). It installs the SmartSpectra preload bridge and a small, fixed API
+// for Out Loud's own needs. The renderer gets no Node access.
+
+'use strict';
+
+require('@smartspectra/node-sdk/preload');
+const { contextBridge, ipcRenderer } = require('electron');
+
+contextBridge.exposeInMainWorld('outloudHost', {
+  config: () => ipcRenderer.invoke('outloud:config'),
+  decks: () => ipcRenderer.invoke('outloud:decks'),
+  loadProgress: () => ipcRenderer.invoke('outloud:progress:load'),
+  saveProgress: (data) => ipcRenderer.invoke('outloud:progress:save', data),
+  deleteProgress: () => ipcRenderer.invoke('outloud:progress:delete'),
+  openDecks: () => ipcRenderer.invoke('outloud:openDecks'),
+});

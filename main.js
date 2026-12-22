@@ -1,0 +1,134 @@
+// main.js: Electron main process for Out Loud.
+//   - reads settings (including your Presage API key) from the .env file next to this file
+//   - hosts the SmartSpectra SDK for the renderer (bindSmartSpectraIpc)
+//   - grants the camera (video only, never the microphone) to the app's own page only
+//   - reads decks and stores your card progress (card ids and review dates, nothing else)
+
+'use strict';
+
+const path = require('path');
+const fs = require('fs');
+const { app, BrowserWindow, session, ipcMain, shell, screen } = require('electron');
+
+if (app.isPackaged && !process.env.SMARTSPECTRA_CAPI_PATH) {
+  const LIB = { darwin: 'libsmartspectra_capi.dylib', win32: 'smartspectra_capi.dll', linux: 'libsmartspectra_capi.so' }[process.platform];
+  if (LIB) process.env.SMARTSPECTRA_CAPI_PATH = path.join(process.resourcesPath, 'smartspectra', LIB);
+}
+
+const { bindSmartSpectraIpc } = require('@smartspectra/node-sdk/main');
+
+const ROOT = __dirname;
+const DECKS_DIR = path.join(ROOT, 'decks');
+
+// Minimal .env reader: KEY=value lines, # comments, optional quotes.
+function readEnv(file) {
+  const out = {};
+  let text = '';
+  try { text = fs.readFileSync(file, 'utf8'); } catch { return out; }
+  for (const raw of text.replace(/^\uFEFF/, '').split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line || line.startsWith('#')) continue;
+    const at = line.indexOf('=');
+    if (at < 1) continue;
+    const key = line.slice(0, at).trim();
+    let val = line.slice(at + 1).trim();
+    if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) val = val.slice(1, -1);
+    out[key] = val;
+  }
+  return out;
+}
+
+const env = { ...readEnv(path.join(ROOT, '.env')) };
+for (const k of ['PRESAGE_API_KEY', 'TELEMETRY', 'LITE', 'CAMERA_WIDTH', 'CAMERA_HEIGHT', 'SIMULATE']) {
+  if (process.env[k] != null && process.env[k] !== '') env[k] = process.env[k];
+}
+const yes = (v) => /^(1|true|yes|on)$/i.test(String(v || '').trim());
+const apiKey = String(env.PRESAGE_API_KEY || '').trim();
+const config = {
+  apiKey: apiKey && !/^paste|your/i.test(apiKey) ? apiKey : '',
+  telemetry: yes(env.TELEMETRY),
+  lite: yes(env.LITE),
+  simulate: yes(env.SIMULATE),
+  width: parseInt(env.CAMERA_WIDTH, 10) || 640,
+  height: parseInt(env.CAMERA_HEIGHT, 10) || 480,
+};
+
+function progressFile() { return path.join(app.getPath('userData'), 'progress.json'); }
+
+function listDecks() {
+  let files = [];
+  try { files = fs.readdirSync(DECKS_DIR).filter((f) => /\.(txt|md)$/i.test(f)).sort(); } catch { /* no decks folder */ }
+  return files.map((f) => ({ id: f.replace(/\.(txt|md)$/i, ''), text: fs.readFileSync(path.join(DECKS_DIR, f), 'utf8') }));
+}
+
+ipcMain.handle('outloud:config', () => ({ ...config, hasKey: !!config.apiKey, dataFile: progressFile() }));
+ipcMain.handle('outloud:decks', () => listDecks());
+ipcMain.handle('outloud:progress:load', () => {
+  try { return JSON.parse(fs.readFileSync(progressFile(), 'utf8')); } catch { return {}; }
+});
+ipcMain.handle('outloud:progress:save', (_e, data) => {
+  if (!data || typeof data !== 'object') return false;
+  fs.mkdirSync(path.dirname(progressFile()), { recursive: true });
+  fs.writeFileSync(progressFile(), JSON.stringify(data));
+  return true;
+});
+ipcMain.handle('outloud:progress:delete', () => {
+  try { fs.unlinkSync(progressFile()); } catch { /* nothing to delete */ }
+  return !fs.existsSync(progressFile());
+});
+ipcMain.handle('outloud:openDecks', () => shell.openPath(DECKS_DIR));
+
+function createWindow() {
+  const area = screen.getPrimaryDisplay().workAreaSize;
+  const win = new BrowserWindow({
+    width: Math.min(1280, area.width),
+    height: Math.min(800, area.height),
+    minWidth: 960,
+    minHeight: 600,
+    backgroundColor: '#14121a',
+    autoHideMenuBar: true,
+    title: 'Out Loud',
+    webPreferences: {
+      preload: path.join(ROOT, 'dist', 'preload.js'),
+      contextIsolation: true,
+      sandbox: true,
+      nodeIntegration: false,
+      backgroundThrottling: false,
+    },
+  });
+  bindSmartSpectraIpc(win);
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  win.webContents.on('will-navigate', (event) => event.preventDefault());
+  win.loadFile(path.join(ROOT, 'index.html'));
+  if (process.env.OUTLOUD_DEVTOOLS === '1') win.webContents.openDevTools({ mode: 'detach' });
+  // `npm run smoke`: load the app, check the bridges and the decks, print a line, quit.
+  // Never touches the camera.
+  if (process.env.OUTLOUD_SMOKE === '1') {
+    win.webContents.on('did-finish-load', async () => {
+      await new Promise((r) => setTimeout(r, 1500));
+      const r = await win.webContents.executeJavaScript(`(async () => ({
+        hostBridge: typeof window.outloudHost === 'object',
+        sdkBridge: typeof window.__smartspectraBridge === 'object',
+        decks: document.querySelectorAll('.deck').length,
+        hasKey: (await window.outloudHost.config()).hasKey,
+        banner: document.getElementById('banner').hidden ? '' : document.getElementById('banner').textContent,
+      }))()`);
+      console.log('SMOKE ' + JSON.stringify({ ...r, nativeSdkLoaded: true, electron: process.versions.electron }));
+      app.quit();
+    });
+  }
+}
+
+app.whenReady().then(() => {
+  // Camera only, only for our own bundled page. Any request that includes audio is refused.
+  session.defaultSession.setPermissionRequestHandler((wc, permission, callback, details) => {
+    const url = (details && details.requestingUrl) || (wc && wc.getURL()) || '';
+    const types = (details && details.mediaTypes) || [];
+    const cameraOnly = types.length === 1 && types[0] === 'video';
+    callback(permission === 'media' && cameraOnly && url.startsWith('file://'));
+  });
+  createWindow();
+  app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
+});
+
+app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
