@@ -14,4 +14,5 @@ contextBridge.exposeInMainWorld('outloudHost', {
   saveProgress: (data) => ipcRenderer.invoke('outloud:progress:save', data),
   deleteProgress: () => ipcRenderer.invoke('outloud:progress:delete'),
   openDecks: () => ipcRenderer.invoke('outloud:openDecks'),
+  log: (obj) => ipcRenderer.send('outloud:log', obj),
 });

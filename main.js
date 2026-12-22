@@ -77,6 +77,11 @@ ipcMain.handle('outloud:progress:delete', () => {
   return !fs.existsSync(progressFile());
 });
 ipcMain.handle('outloud:openDecks', () => shell.openPath(DECKS_DIR));
+// OUTLOUD_DEBUG=1 prints numbers-only diagnostics (thresholds, counts, error names) to the
+// terminal for tuning. Nothing is written to disk and no images or landmarks are included.
+ipcMain.on('outloud:log', (_e, obj) => {
+  if (process.env.OUTLOUD_DEBUG === '1') { try { console.log('[outloud] ' + JSON.stringify(obj)); } catch { /* ignore */ } }
+});
 
 function createWindow() {
   const area = screen.getPrimaryDisplay().workAreaSize;

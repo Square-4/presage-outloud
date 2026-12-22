@@ -21,6 +21,7 @@ const webHost = {
   async openDecks() { return ''; },
 };
 const host = window.outloudHost || webHost;
+const dlog = (obj) => { try { if (host.log) host.log({ t: +performance.now().toFixed(0), ...obj }); } catch { /* ignore */ } };
 
 const app = {
   config: null,
@@ -108,11 +109,13 @@ async function startSource(kind) {
       if (calib.active) calib.sample();
     }
   });
-  src.on('validation', (v) => { app.validation = v; });
+  src.on('validation', (v) => { if (!app.validation || app.validation.name !== v.name) dlog({ ev: 'validation', name: v.name }); app.validation = v; });
+  src.on('status', (s) => dlog({ ev: 'status', s }));
   src.on('insight', (n) => { app.insightPackets = n; renderPrivacyMini(); });
   src.on('stream', (stream) => { $('calib-video').srcObject = stream; $('study-video').srcObject = stream; for (const id of ['calib-video', 'study-video']) $(id).play().catch(() => {}); });
   src.on('error', (e) => {
     console.warn('[outloud] SDK error', e);
+    dlog({ ev: 'sdk-error', name: e.name, retryable: e.retryable, message: e.message });
     if (e.retryable) return;
     banner((ERRORS[e.name] || `SmartSpectra error ${e.name}: ${e.message}`));
   });
@@ -238,6 +241,7 @@ function finishCalibration() {
   calib.active = false;
   const r = calib.data.result();
   console.log('[outloud] calibration', JSON.stringify(r));
+  dlog({ ev: 'calibration', ok: r.ok, problems: r.problems, thresholds: r.thresholds, stats: r.stats, check: r.check, counts: app.signal.counts });
   app.calibration = r;
   const acts = $('calib-actions');
   acts.textContent = '';
@@ -369,6 +373,7 @@ function studyTick(t, sig) {
   }
   const ev = app.mode === 'camera' ? f.tick(t, sig) : (f.lastNow = t, null);
   if (ev === 'revealed') study.reveals.auto++;
+  if (ev) dlog({ ev: 'card', what: ev, act: +sig.activity.toFixed(3), happy: sig.happy, width: sig.width && +sig.width.toFixed(3), lips: sig.byLips, flag: sig.byFlag });
   if (ev === 'got') study.grades.smile++;
   if (ev === 'again') study.grades.timeout++;
   if (ev) onFlowEvent(ev);
@@ -382,6 +387,7 @@ function studyTick(t, sig) {
 
 async function endStudy() {
   const s = study.queue.summary();
+  dlog({ ev: 'round', summary: s, speech: study.speech, reveals: study.reveals, grades: study.grades, counts: app.signal.counts, insights: app.insightPackets });
   study.flow = null;
   // the camera goes off at the end of every round
   app.lastKind = app.source ? (app.source.kind === 'simulated' ? 'sim' : 'live') : null;
@@ -498,9 +504,15 @@ function renderPrivacyDialog() {
 // ---- main loop -----------------------------------------------------------------------------
 // Decisions run on a steady 50 ms timer; drawing runs on animation frames. Repaints can be
 // throttled (a busy laptop, a hidden window) without changing when an answer is revealed.
+let lastDlog = 0;
 function logicTick() {
   const t = nowS();
   const sig = liveSnapshot();
+  if (app.source && t - lastDlog > 2) {
+    lastDlog = t;
+    dlog({ ev: 'sig', screen: app.screen, fresh: fresh(), face: sig.face, act: +sig.activity.toFixed(3), thr: +app.signal.opts.speakActivity.toFixed(3),
+      talking: sig.talking, happy: sig.happy == null ? null : +sig.happy.toFixed(0), width: sig.width == null ? null : +sig.width.toFixed(3), counts: app.signal.counts });
+  }
   if (app.screen === 'calib') calibTick();
   if (app.screen === 'study') studyTick(t, sig);
 }
