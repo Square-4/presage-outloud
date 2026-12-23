@@ -98,6 +98,7 @@ video { width: 100%; display: block; background: #000; border-radius: 12px; tran
 canvas { width: 100%; height: 40px; background: var(--ink); border-radius: 8px; border: 1px solid var(--ink-3); }
 /* Native camera: the window never gets video, so the preview is the face points the SDK found. */
 canvas.points { height: auto; display: block; background: #0d0b12; border: 0; border-radius: 12px; transform: scaleX(-1); aspect-ratio: 4 / 3; }
+canvas.points.wide { aspect-ratio: 16 / 9; }
 canvas.points[hidden], video[hidden] { display: none; }
 .bar { height: 12px; border-radius: 999px; background: var(--ink); border: 1px solid var(--ink-3); overflow: hidden; }
 .bar > div { height: 100%; width: 0; background: var(--got); transition: width 120ms linear; }
@@ -144,7 +145,8 @@ canvas.points[hidden], video[hidden] { display: none; }
 .ring-bg { stroke: var(--ink-3); }
 .ring-time { stroke: var(--again); stroke-dasharray: 175.9; stroke-dashoffset: 0; stroke-linecap: round; }
 .ring-smile { stroke: var(--got); stroke-width: 9; stroke-dasharray: 138.2; stroke-dashoffset: 138.2; }
-.side { display: grid; gap: 14px; min-width: 0; }
+.side { display: grid; gap: 10px; min-width: 0; }
+#sig-source { display: block; }
 .stage { min-width: 0; }
 .sig { background: var(--ink-2); border: 1px solid var(--ink-3); border-radius: 12px; padding: 12px; display: grid; gap: 10px; }
 .sig-row { grid-template-columns: 100px 1fr; }

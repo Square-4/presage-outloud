@@ -65,19 +65,22 @@ function drawPoints(canvasId) {
     ctx.restore();
     return;
   }
-  // Points come in camera pixels (or 0-1); scale them into the canvas.
-  let maxX = 0, maxY = 0;
-  for (const p of pts) { if (p && p.x > maxX) maxX = p.x; if (p && p.y > maxY) maxY = p.y; }
-  const normalized = maxX <= 1.5 && maxY <= 1.5;
-  const sx = normalized ? W : W / Math.max(app.config.width || 640, maxX);
-  const sy = normalized ? H : H / Math.max(app.config.height || 480, maxY);
+  // Frame the face: centre it and scale it to fill most of the canvas, smoothed so small head
+  // movements don't make the picture jump. Works for pixel or 0-1 coordinates alike.
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const p of pts) { if (!p) continue; if (p.x < x0) x0 = p.x; if (p.x > x1) x1 = p.x; if (p.y < y0) y0 = p.y; if (p.y > y1) y1 = p.y; }
+  if (!(x1 > x0 && y1 > y0)) return;
+  const target = { cx: (x0 + x1) / 2, cy: (y0 + y1) / 2, s: Math.min((W * 0.62) / (x1 - x0), (H * 0.82) / (y1 - y0)) };
+  const v = app.view && app.view.canvas === canvasId ? app.view : (app.view = { canvas: canvasId, ...target });
+  for (const k of ['cx', 'cy', 's']) v[k] += (target[k] - v[k]) * 0.15;
+  const r0 = Math.max(1.3, Math.min(2.4, H / 200));
   for (let i = 0; i < pts.length; i++) {
     const p = pts[i];
     if (!p) continue;
     const lip = LIP_IDX.has(i);
-    ctx.fillStyle = lip ? '#ff7a59' : 'rgba(190, 180, 220, 0.55)';
-    const r = lip ? 2.2 : 1.2;
-    ctx.fillRect(p.x * sx - r / 2, p.y * sy - r / 2, r, r);
+    ctx.fillStyle = lip ? '#ff7a59' : 'rgba(200, 190, 230, 0.7)';
+    const r = lip ? r0 * 1.8 : r0;
+    ctx.fillRect(W / 2 + (p.x - v.cx) * v.s - r / 2, H / 2 + (p.y - v.cy) * v.s - r / 2, r, r);
   }
 }
 
@@ -194,7 +197,7 @@ async function startSource(kind, forceBrowser = false) {
     if (calib.active) { failCalibration(why); return; }
     banner(app.screen === 'study' ? why + ' Keys still work: Space shows the answer, Y or N grades it.' : why);
   });
-  on('recovering', (n) => { dlog({ ev: 'recovering', n }); banner(`The connection to Presage dropped. Reconnecting (attempt ${n} of 2)...`, 'info'); });
+  on('recovering', (n) => { dlog({ ev: 'recovering', n }); app.reconnectNote = `The connection to Presage dropped. Reconnecting (attempt ${n} of 2)...`; banner(app.reconnectNote, 'info'); });
   on('insight', (n) => { app.insightPackets = n; renderPrivacyMini(); });
   on('stream', (stream) => { $('calib-video').srcObject = stream; $('study-video').srcObject = stream; for (const id of ['calib-video', 'study-video']) $(id).play().catch(() => {}); });
   on('error', (e) => {
@@ -234,7 +237,13 @@ async function startSource(kind, forceBrowser = false) {
 
 async function stopSource() {
   const src = app.source; app.source = null;
-  if (src) { try { await src.stop(); } catch (e) { console.warn(e); } }
+  // A "reconnecting" note belongs to the session that is ending.
+  if (app.reconnectNote && !$('banner').hidden && $('banner').textContent === app.reconnectNote) banner(null);
+  app.reconnectNote = null;
+  if (src) {
+    const c = $('chip-source'); c.textContent = 'Turning the camera off...'; c.className = 'chip';
+    try { await src.stop(); } catch (e) { console.warn(e); }
+  }
   $('calib-video').srcObject = null; $('study-video').srcObject = null;
   app.points = null;
   setSourceChip();
@@ -350,8 +359,11 @@ function finishCalibration() {
   acts.textContent = '';
   const btn = (label, cls, fn) => { const b = document.createElement('button'); b.className = cls; b.type = 'button'; b.textContent = label; b.onclick = fn; acts.appendChild(b); return b; };
   if (!r.ok) {
+    // On a busy laptop the camera can deliver too few frames: say that, not "your face".
+    const slow = app.fpsIn != null && +app.fpsIn < 12 && app.source && app.source.kind === 'live';
     $('calib-say').textContent = r.problems.includes('face')
-      ? 'I lost your face during calibration. Check the light and distance, then try again.'
+      ? (slow ? `Only about ${Math.round(+app.fpsIn)} camera frames a second reached SmartSpectra, so it kept losing your face. Close other apps and plug in the charger, then try again.`
+        : 'I lost your face during calibration. Check the light and distance, then try again.')
       : "I couldn't see your lips move clearly. Sit a little closer with light on your face, and try again.";
     btn('Try again', 'primary', () => beginCalibration(app.source && app.source.kind === 'simulated' ? 'sim' : 'live'));
     btn('Study with keys only', 'ghost', async () => { await stopSource(); startStudy('keys'); });
@@ -523,7 +535,7 @@ async function endStudy() {
     : s.missed ? 'Round done. A few to revisit.' : (s.cards ? 'Round done. Clean sweep.' : 'Round ended.');
   $('sum-stats').innerHTML = '';
   const stat = (n, label) => { const d = document.createElement('div'); d.innerHTML = '<b></b><span></span>'; d.querySelector('b').textContent = n; d.querySelector('span').textContent = label; $('sum-stats').appendChild(d); };
-  stat(s.cards, 'cards');
+  stat(s.cards, (s.cards === 1 ? 'card' : 'cards') + (left ? ' finished' : ''));
   stat(s.firstTry, 'right first time');
   stat(s.later, 'right on a retry');
   stat(app.mode === 'camera' ? `${s.spoken}/${s.cards}` : '-', 'said before seeing');
@@ -544,7 +556,8 @@ async function endStudy() {
     p.textContent = 'Free practice: nothing in this deck was due, so these answers did not change when any card comes back.';
     list.appendChild(p);
   }
-  const missed = study.queue.done.filter((d) => !d.got || d.tries > 1);
+  // Cards you missed, including ones still waiting in the pile when you ended the round.
+  const missed = study.queue.done.filter((d) => !d.got || d.tries > 1).concat(study.queue.queue.filter((x) => x.tries > 0));
   if (missed.length) {
     const h = document.createElement('h2'); h.textContent = 'Worth another look'; list.appendChild(h);
     for (const d of missed) { const r = document.createElement('div'); r.className = 'revisit'; r.textContent = `${d.card.q} → ${d.card.a}`; list.appendChild(r); }
@@ -615,7 +628,7 @@ function renderPrivacyMini() {
   const live = app.source && app.source.kind === 'live';
   $('privacy-mini').innerHTML =
     `<b>Microphone:</b> never used<br>` +
-    `<b>Video:</b> ${!app.source ? 'camera off' : app.source.native ? 'goes straight into the SDK on this computer; this window never receives it, nothing saved' : 'analysed on this computer, not saved'}<br>` +
+    `<b>Video:</b> ${!app.source ? 'camera off' : app.source.native ? 'straight into the SDK on this computer, never to this window; not saved' : 'analysed on this computer, not saved'}<br>` +
     `<b>SDK telemetry:</b> ${app.config && app.config.telemetry ? 'on (TELEMETRY=on)' : 'off'}<br>` +
     `<b>AI insight packets:</b> ${live ? app.insightPackets : 0} received (Out Loud never asks for any)`;
 }

@@ -10,6 +10,15 @@ used.
 
 Entry for the DEV [Presage SmartSpectra SDK Challenge: Round Two](https://dev.to/challenges/presage-2026-12-09).
 
+![Answering a card: the lips are moving, the SDK's talking flag is on, the answer is still fogged](docs/answering.png)
+
+| Calibration and self-check | Answer revealed |
+|---|---|
+| ![](docs/calibration.png) | ![](docs/revealed.png) |
+
+*Screenshots from a test run in which a recorded video stood in for the webcam (`OUTLOUD_TEST_VIDEO`). The preview is
+the SDK's face points, never the picture.*
+
 ## Why it works this way
 
 - **Recall, not recognition.** Ordinary flashcard apps let you flip a card before you have really tried. Trying to
