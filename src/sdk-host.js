@@ -90,15 +90,17 @@ async function restart() {
 // process would otherwise keep running with the webcam on. Check every 2 s and exit if it
 // is gone.
 const parentPid = Number(process.env.OUTLOUD_PARENT_PID) || 0;
+// The check runs in its own thread: the SDK's native calls can hold this thread for seconds,
+// and a timer here would wait behind them. Killing the process releases the camera.
 if (parentPid) {
-  setInterval(() => {
-    try { process.kill(parentPid, 0); } catch (err) {
-      if (err && err.code === 'EPERM') return; // alive, just not ours to signal
-      const s = sdk; sdk = null;
-      try { if (s) s.destroy(); } catch { /* exiting anyway */ }
-      process.exit(0);
-    }
-  }, 2000).unref();
+  try {
+    const { Worker } = require('node:worker_threads');
+    new Worker(`
+      const { workerData } = require('node:worker_threads');
+      const alive = () => { try { process.kill(workerData, 0); return true; } catch (e) { return e && e.code === 'EPERM'; } };
+      setInterval(() => { if (!alive()) process.kill(process.pid, 'SIGKILL'); }, 1500);
+    `, { eval: true, workerData: parentPid }).unref();
+  } catch (e) { console.warn('[sdk-host] watchdog unavailable', e && e.message); }
 }
 
 port.on('message', (e) => {
