@@ -47,11 +47,13 @@
         <ul class="facts">
           <li><b>Camera only, only while you study.</b> The light goes off when you finish or close the app.</li>
           <li><b>Never the microphone.</b> Out Loud never asks for it. Speaking is read from your lips.</li>
-          <li><b>Video stays on this computer.</b> The SmartSpectra SDK analyses frames on-device; Out Loud
-            stores no images, no video and no face data.</li>
+          <li><b>Video stays on this computer.</b> The SmartSpectra SDK opens the camera itself and analyses
+            frames on-device. This window never receives your video: the preview shows face points, not your
+            picture. Out Loud stores no images, no video and no face data.</li>
           <li><b>What is saved:</b> only which cards you knew and when each is due again.
             Delete it any time under <i>Your data</i>.</li>
-          <li><b>Network:</b> the SDK checks your Presage API key with Presage's servers. SDK telemetry is
+          <li><b>Network:</b> the SDK checks your Presage API key and usage credits with Presage's servers
+            (it needs a steady connection while you study). SDK telemetry is
             <span id="consent-telemetry">off</span>. No AI service is used.</li>
         </ul>
         <div class="actions">
@@ -69,6 +71,7 @@
     <div class="calib">
       <div class="calib-cam">
         <video id="calib-video" autoplay playsinline muted></video>
+        <canvas id="calib-points" class="points" width="480" height="360" hidden aria-label="The face points SmartSpectra sees"></canvas>
         <div class="cam-hint" id="calib-hint">Starting the camera...</div>
         <div class="sim-note" id="calib-sim" hidden>SIMULATED: hold <kbd>T</kbd> to talk, <kbd>S</kbd> to smile</div>
       </div>
@@ -117,6 +120,7 @@
       <aside class="side">
         <div class="cam">
           <video id="study-video" autoplay playsinline muted></video>
+          <canvas id="study-points" class="points" width="480" height="360" hidden aria-label="The face points SmartSpectra sees"></canvas>
           <div class="cam-hint" id="study-hint"></div>
           <div class="sim-note" id="study-sim" hidden>SIMULATED: hold <kbd>T</kbd> talk, <kbd>S</kbd> smile</div>
         </div>

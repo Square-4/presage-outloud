@@ -1,0 +1,94 @@
+// sdk-host.js: runs the SmartSpectra SDK in its own background process (Electron
+// utilityProcess), separate from the window.
+//
+// Why: on a two-core laptop, sending every camera frame from the window to the SDK
+// (about 36 MB a second at 640x480) starved the pipeline. Tested with a perfect 30 fps
+// video as the camera, only 5 to 17 frames a second reached the SDK, under the ~25 it needs.
+// Here the SDK opens the webcam itself, so frames go from the camera straight into the
+// SDK and never pass through the app window. The window receives only the decoded face
+// metrics (a few KB a packet). The API key also stays in this process and main.js; the
+// window never sees it.
+//
+// Messages in (from main.js): { kind: 'start', apiKey, metrics, telemetry, width, height,
+//   testVideo? } and { kind: 'stop' }.
+// Messages out: { kind: 'status' | 'validation' | 'metrics' | 'error' | 'insight' | 'frames'
+//   | 'started' | 'startFailed' | 'stopped', ... }
+
+'use strict';
+
+const S = require('@smartspectra/node-sdk');
+
+const port = process.parentPort;
+let sdk = null;
+let sent = 0, dropped = 0;
+let framesTimer = null;
+let stopping = false;
+
+function post(msg) { try { port.postMessage(msg); } catch { /* parent gone */ } }
+function nameOf(table, value) {
+  for (const [k, v] of Object.entries(table || {})) if (v === value) return k.replace(/^k/, '');
+  return String(value);
+}
+
+async function stop() {
+  stopping = true;
+  clearInterval(framesTimer); framesTimer = null;
+  const s = sdk; sdk = null;
+  if (s) {
+    try { await s.stopAsync(); } catch { /* not running */ }
+    try { await s.destroy(); } catch { /* already gone */ }
+  }
+  post({ kind: 'stopped' });
+}
+
+async function start(o) {
+  if (sdk) await stop();
+  stopping = false; sent = 0; dropped = 0;
+  const metrics = [S.MetricType.FACE_LANDMARKS, S.MetricType.TALKING];
+  if (o.expressions) metrics.push(S.MetricType.EXPRESSIONS);
+  const s = new S.SmartSpectraSDK({
+    apiKey: o.apiKey,
+    requestedMetrics: metrics,
+    enableTelemetry: !!o.telemetry,
+    enableAccumulatedOutput: false,
+  });
+  sdk = s;
+  s.on('processingStatus', (st) => post({ kind: 'status', status: nameOf(S.ProcessingStatus, st).toLowerCase(), error: st === S.ProcessingStatus.kError }));
+  s.on('validationStatus', (code, _ts, hint) => post({ kind: 'validation', code, name: nameOf(S.ValidationCode, code), ok: code === S.ValidationCode.kOk, hint: hint || '' }));
+  // The metrics buffer is protobuf bytes; the window decodes it with the SDK's own decoder.
+  s.on('metrics', (buf) => post({ kind: 'metrics', buf: new Uint8Array(buf) }));
+  s.on('insight', () => post({ kind: 'insight' }));
+  s.on('error', (code, message, retryable) => post({ kind: 'error', code, name: nameOf(S.SmartSpectraErrorCode, code), message: String(message || ''), retryable: !!retryable }));
+  s.on('frameSentThrough', (ok) => { if (ok) sent++; else dropped++; });
+  framesTimer = setInterval(() => { post({ kind: 'frames', sent, dropped }); }, 1000);
+
+  if (o.testVideo) {
+    // Development only: a video file stands in for the webcam (OUTLOUD_TEST_VIDEO).
+    s.useFile(o.testVideo, { interframeDelayMs: 33 });
+  } else {
+    s.useCamera(S.CameraSelection.default, { width: o.width, height: o.height, fps: 30 });
+  }
+  try {
+    s.start();
+    post({ kind: 'started', version: S.SmartSpectraSDK.version, input: o.testVideo ? 'file' : 'camera' });
+  } catch (e) {
+    clearInterval(framesTimer); framesTimer = null;
+    sdk = null;
+    try { await s.destroy(); } catch { /* nothing to free */ }
+    post({ kind: 'startFailed', code: e && e.code, name: nameOf(S.SmartSpectraErrorCode, e && e.code), message: String((e && e.message) || e) });
+  }
+}
+
+async function restart() {
+  // After a dropped connection (kError + NetworkError): rebuild and start again.
+  if (!sdk || stopping) return;
+  try { sdk.reset(); sdk.start(); post({ kind: 'restarted' }); }
+  catch (e) { post({ kind: 'startFailed', code: e && e.code, name: 'RestartFailed', message: String((e && e.message) || e) }); }
+}
+
+port.on('message', (e) => {
+  const msg = e.data || {};
+  if (msg.kind === 'start') start(msg).catch((err) => post({ kind: 'startFailed', name: 'StartFailed', message: String(err && err.message || err) }));
+  else if (msg.kind === 'stop') stop();
+  else if (msg.kind === 'restart') restart();
+});

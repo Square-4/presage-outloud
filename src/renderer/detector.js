@@ -29,8 +29,12 @@ const LM = Object.freeze({
 const HAPPY = 5; // ExpressionType.HAPPY
 
 const DEFAULTS = Object.freeze({
-  activityWindowS: 0.6,   // lip movement is averaged over this many seconds
-  speakActivity: 0.55,    // eye-distances per second of lip movement that counts as speaking
+  activityWindowS: 0.6,   // lip movement is averaged over this many seconds...
+  activityMinSamples: 4,  // ...stretched (up to activityMaxWindowS) until it holds this many
+  activityMaxWindowS: 1.6, // landmark sets, so a slow camera still gives a usable reading
+  speakActivity: 0.15,    // eye-distances per second of lip movement that counts as speaking
+                          // (a recorded speaker measured ~0.2 at 30 fps, a still face ~0.02;
+                          // calibration replaces this with your own value)
   talkingHoldS: 0.5,      // a face.talking=true sample keeps "speaking" true this long
   smileHappy: 50,         // HAPPY confidence (0-100) that counts as smiling
   smileWidth: null,       // mouth-width ratio that counts as smiling (set by calibration)
@@ -143,7 +147,9 @@ class SignalState {
     const win = this.opts.activityWindowS;
     // samples arrive in time order per packet; sort defensively if a packet was out of order
     this.samples.sort((a, b) => a.t - b.t);
-    while (this.samples.length && this.samples[0].t < now - win) this.samples.shift();
+    const { activityMinSamples: minN, activityMaxWindowS: maxWin } = this.opts;
+    while (this.samples.length && this.samples[0].t < now - maxWin) this.samples.shift();
+    while (this.samples.length > minN && this.samples[0].t < now - win) this.samples.shift();
     let travel = 0;
     for (let i = 1; i < this.samples.length; i++) travel += Math.abs(this.samples[i].mouth - this.samples[i - 1].mouth);
     const span = this.samples.length > 1 ? this.samples[this.samples.length - 1].t - this.samples[0].t : 0;
@@ -212,7 +218,9 @@ class Calibration {
     const speakAct = median(s.map((x) => x.activity));
     const talkRate = s.filter((x) => x.talking).length / s.length;
     out.stats = { quietAct, speakAct, talkRate };
-    if (isNum(quietAct) && isNum(speakAct) && speakAct > quietAct * 1.6 && speakAct - quietAct > 0.08) {
+    // Lip travel per second shrinks when the camera delivers fewer frames, so the margin is
+    // small and the ratio does the work (measured: speech/quiet stays above 2x even at 4 fps).
+    if (isNum(quietAct) && isNum(speakAct) && speakAct > quietAct * 1.6 && speakAct - quietAct > 0.03) {
       // 40% of the way from quiet to speaking, never below the quiet noise floor
       out.thresholds.speakActivity = Math.max(quietAct * 1.15, quietAct + 0.4 * (speakAct - quietAct));
     } else if (talkRate < 0.3) {

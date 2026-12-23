@@ -1,6 +1,8 @@
 // main.js: Electron main process for Out Loud.
 //   - reads settings (including your Presage API key) from the .env file next to this file
-//   - hosts the SmartSpectra SDK for the renderer (bindSmartSpectraIpc)
+//   - runs the SmartSpectra SDK in a background process that opens the webcam itself
+//     (src/sdk-host.js), and relays only face metrics to the window. The browser-camera
+//     path (bindSmartSpectraIpc) stays as a fallback: CAMERA=browser in .env
 //   - grants the camera (video only, never the microphone) to the app's own page only
 //   - reads decks and stores your card progress (card ids and review dates, nothing else)
 
@@ -8,7 +10,7 @@
 
 const path = require('path');
 const fs = require('fs');
-const { app, BrowserWindow, session, ipcMain, shell, screen } = require('electron');
+const { app, BrowserWindow, session, ipcMain, shell, screen, utilityProcess } = require('electron');
 
 if (app.isPackaged && !process.env.SMARTSPECTRA_CAPI_PATH) {
   const LIB = { darwin: 'libsmartspectra_capi.dylib', win32: 'smartspectra_capi.dll', linux: 'libsmartspectra_capi.so' }[process.platform];
@@ -39,7 +41,7 @@ function readEnv(file) {
 }
 
 const env = { ...readEnv(path.join(ROOT, '.env')) };
-for (const k of ['PRESAGE_API_KEY', 'TELEMETRY', 'LITE', 'CAMERA_WIDTH', 'CAMERA_HEIGHT', 'SIMULATE']) {
+for (const k of ['PRESAGE_API_KEY', 'TELEMETRY', 'LITE', 'CAMERA_WIDTH', 'CAMERA_HEIGHT', 'SIMULATE', 'CAMERA']) {
   if (process.env[k] != null && process.env[k] !== '') env[k] = process.env[k];
 }
 const yes = (v) => /^(1|true|yes|on)$/i.test(String(v || '').trim());
@@ -51,7 +53,12 @@ const config = {
   simulate: yes(env.SIMULATE),
   width: parseInt(env.CAMERA_WIDTH, 10) || 640,
   height: parseInt(env.CAMERA_HEIGHT, 10) || 480,
+  // 'native' (default): the SDK opens the webcam in a background process.
+  // 'browser': the window opens the camera and streams frames to the SDK (older path).
+  camera: /^browser$/i.test(String(env.CAMERA || '').trim()) ? 'browser' : 'native',
 };
+// Development only: a video file stands in for the webcam in the native path.
+const TEST_VIDEO = process.env.OUTLOUD_TEST_VIDEO || '';
 
 function progressFile() { return path.join(app.getPath('userData'), 'progress.json'); }
 
@@ -61,7 +68,41 @@ function listDecks() {
   return files.map((f) => ({ id: f.replace(/\.(txt|md)$/i, ''), text: fs.readFileSync(path.join(DECKS_DIR, f), 'utf8') }));
 }
 
-ipcMain.handle('outloud:config', () => ({ ...config, hasKey: !!config.apiKey, dataFile: progressFile() }));
+// The window gets the settings but not the key itself, except in the browser-camera
+// fallback, where the window-side SDK needs it.
+ipcMain.handle('outloud:config', () => ({ ...config, apiKey: config.camera === 'browser' ? config.apiKey : '', hasKey: !!config.apiKey, dataFile: progressFile(), testVideo: !!TEST_VIDEO }));
+
+// ---- background SDK process (native camera) --------------------------------------------
+let host = null;
+let hostWin = null;
+function toWindow(msg) { if (hostWin && !hostWin.isDestroyed()) hostWin.webContents.send('outloud:sdk', msg); }
+function ensureHost() {
+  if (host) return host;
+  host = utilityProcess.fork(path.join(ROOT, 'src', 'sdk-host.js'), [], { serviceName: 'Out Loud SmartSpectra', stdio: 'inherit', env: process.env });
+  host.on('message', (msg) => toWindow(msg));
+  host.on('exit', (code) => { host = null; toWindow({ kind: 'hostExit', code }); });
+  return host;
+}
+ipcMain.handle('outloud:sdk:start', (e, opts) => {
+  hostWin = BrowserWindow.fromWebContents(e.sender);
+  if (!config.apiKey) return false;
+  ensureHost().postMessage({ kind: 'start', apiKey: config.apiKey, telemetry: config.telemetry,
+    expressions: !(opts && opts.lite), width: config.width, height: config.height, testVideo: TEST_VIDEO || null });
+  return true;
+});
+ipcMain.handle('outloud:sdk:stop', () => new Promise((resolve) => {
+  if (!host) return resolve(true);
+  const h = host;
+  const done = () => { clearTimeout(timer); h.removeListener('message', onMsg); resolve(true); };
+  const onMsg = (m) => { if (m && m.kind === 'stopped') done(); };
+  const timer = setTimeout(done, 8000);
+  h.on('message', onMsg);
+  h.postMessage({ kind: 'stop' });
+}));
+// Only for the browser-camera fallback, used when the native camera cannot open.
+ipcMain.handle('outloud:browserKey', () => config.apiKey);
+ipcMain.handle('outloud:sdk:restart', () => { if (host) host.postMessage({ kind: 'restart' }); return !!host; });
+app.on('before-quit', () => { if (host) { try { host.kill(); } catch { /* gone */ } } });
 ipcMain.handle('outloud:decks', () => listDecks());
 ipcMain.handle('outloud:progress:load', () => {
   try { return JSON.parse(fs.readFileSync(progressFile(), 'utf8')); } catch { return {}; }

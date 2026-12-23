@@ -15,4 +15,14 @@ contextBridge.exposeInMainWorld('outloudHost', {
   deleteProgress: () => ipcRenderer.invoke('outloud:progress:delete'),
   openDecks: () => ipcRenderer.invoke('outloud:openDecks'),
   log: (obj) => ipcRenderer.send('outloud:log', obj),
+  // Background SDK process (native camera). Only metrics and status come back.
+  sdkStart: (opts) => ipcRenderer.invoke('outloud:sdk:start', opts),
+  sdkStop: () => ipcRenderer.invoke('outloud:sdk:stop'),
+  sdkRestart: () => ipcRenderer.invoke('outloud:sdk:restart'),
+  browserKey: () => ipcRenderer.invoke('outloud:browserKey'),
+  onSdk: (fn) => {
+    const handler = (_e, msg) => fn(msg);
+    ipcRenderer.on('outloud:sdk', handler);
+    return () => ipcRenderer.removeListener('outloud:sdk', handler);
+  },
 });

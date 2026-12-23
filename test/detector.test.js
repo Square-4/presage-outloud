@@ -132,3 +132,12 @@ test('keys: reveal and grade by hand; infinite window never times out', () => {
   assert.deepEqual(run(f, 1, 60, { face: true }, 0.2), []);
   assert.equal(f.grade(false), 'again');
 });
+
+test('lip activity still reads speech from a slow camera (2 landmark sets per second)', () => {
+  const s = new SignalState();
+  let t = 0;
+  for (let i = 0; i < 12; i++) { t = i * 0.5; s.ingest({ face: { landmarks: [{ timestamp: t * 1e6, value: points(0.02) }] } }); }
+  assert.equal(s.speaking, false, 'still mouth is quiet');
+  for (let i = 0; i < 12; i++) { t += 0.5; s.ingest({ face: { landmarks: [{ timestamp: t * 1e6, value: points(i % 2 ? 0.02 : 0.12) }] } }); }
+  assert.equal(s.byLips, true, 'mouth opening and closing at 2 fps reads as speaking');
+});

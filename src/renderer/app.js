@@ -4,7 +4,7 @@
 
 const { SignalState, Calibration, CardFlow, PHASES, DEFAULTS } = require('./detector');
 const { parseDeck, buildSession, countDue, grade, SessionQueue } = require('./deck');
-const { LiveSource, SimSource } = require('./signals');
+const { LiveSource, NativeSource, SimSource } = require('./signals');
 
 const $ = (id) => document.getElementById(id);
 const nowS = () => performance.now() / 1000;
@@ -40,6 +40,47 @@ const app = {
 };
 
 // ---- small helpers ---------------------------------------------------------------------
+function setPreviewMode(mode) {
+  app.previewMode = mode;
+  for (const k of ['calib', 'study']) {
+    $(k + '-video').hidden = mode === 'points';
+    $(k + '-points').hidden = mode !== 'points';
+  }
+}
+
+// Mouth outline indices (MediaPipe face mesh) drawn brighter than the rest.
+const LIP_IDX = new Set([61, 146, 91, 181, 84, 17, 314, 405, 321, 375, 291, 185, 40, 39, 37, 0, 267, 269, 270, 409,
+  78, 95, 88, 178, 87, 14, 317, 402, 318, 324, 308, 191, 80, 81, 82, 13, 312, 311, 310, 415]);
+function drawPoints(canvasId) {
+  const c = $(canvasId);
+  if (!c || c.hidden || c.offsetParent === null) return;
+  const ctx = c.getContext('2d');
+  const W = c.width, H = c.height;
+  ctx.clearRect(0, 0, W, H);
+  const pts = fresh() ? app.points : null;
+  if (!Array.isArray(pts) || pts.length < 300) {
+    ctx.fillStyle = '#6d6582'; ctx.font = '15px system-ui'; ctx.textAlign = 'center';
+    ctx.save(); ctx.scale(-1, 1);
+    ctx.fillText(app.source ? 'Looking for your face...' : 'Camera off', -W / 2, H / 2);
+    ctx.restore();
+    return;
+  }
+  // Points come in camera pixels (or 0-1); scale them into the canvas.
+  let maxX = 0, maxY = 0;
+  for (const p of pts) { if (p && p.x > maxX) maxX = p.x; if (p && p.y > maxY) maxY = p.y; }
+  const normalized = maxX <= 1.5 && maxY <= 1.5;
+  const sx = normalized ? W : W / Math.max(app.config.width || 640, maxX);
+  const sy = normalized ? H : H / Math.max(app.config.height || 480, maxY);
+  for (let i = 0; i < pts.length; i++) {
+    const p = pts[i];
+    if (!p) continue;
+    const lip = LIP_IDX.has(i);
+    ctx.fillStyle = lip ? '#ff7a59' : 'rgba(190, 180, 220, 0.55)';
+    const r = lip ? 2.2 : 1.2;
+    ctx.fillRect(p.x * sx - r / 2, p.y * sy - r / 2, r, r);
+  }
+}
+
 function show(screen) {
   for (const id of ['home', 'calib', 'study', 'summary']) $('screen-' + id).hidden = id !== screen;
   app.screen = screen;
@@ -88,39 +129,58 @@ const ERRORS = {
   AuthenticationFailed: 'Presage did not accept the API key. Check PRESAGE_API_KEY in the .env file, then restart.',
   CreditExhausted: 'Your Presage credits are used up for now. Keys-only mode still works.',
   MetricNotAuthorized: 'Your Presage plan does not include a requested face metric. Try LITE=1 in .env, or redeem the Premium code.',
-  NetworkError: 'Could not reach Presage to check the API key. Check the internet connection.',
-  SustainedLowFrameRate: 'The camera frame rate stayed too low. Add light, close other apps, or set LITE=1 in .env.',
+  NetworkError: 'Lost the connection to Presage (the SDK re-checks your credits during a session). Check the internet, then try again.',
+  SustainedLowFrameRate: 'SmartSpectra stopped: fewer than about 25 camera frames a second reached it, the minimum Presage asks for. Close other apps, plug in the charger, add light, then try again.',
+  RestartFailed: 'SmartSpectra could not restart after a dropped connection. Try again.',
   InputUnavailable: 'The camera is not available. Close other apps that use it and try again.',
 };
 
 // ---- source lifecycle ------------------------------------------------------------------
-async function startSource(kind) {
+async function startSource(kind, forceBrowser = false) {
   await stopSource();
   app.signal.reset();
   app.signal.setThresholds({ ...DEFAULTS });
   app.validation = null;
   app.insightPackets = 0;
   app.prevSent = 0; app.prevDropped = 0; app.fpsIn = null; app.dropIn = null;
+  const native = kind !== 'sim' && !forceBrowser && app.config.camera !== 'browser' && typeof host.sdkStart === 'function';
+  let browserKey = app.config.apiKey;
+  if (kind !== 'sim' && !native && !browserKey && host.browserKey) browserKey = await host.browserKey();
   const src = kind === 'sim' ? new SimSource()
-    : new LiveSource({ apiKey: app.config.apiKey, lite: app.config.lite, telemetry: app.config.telemetry, width: app.config.width, height: app.config.height });
+    : native ? new NativeSource(host, { lite: app.config.lite, width: app.config.width, height: app.config.height, testVideo: app.config.testVideo })
+    : new LiveSource({ apiKey: browserKey, lite: app.config.lite, telemetry: app.config.telemetry, width: app.config.width, height: app.config.height });
+  app.points = null;
+  setPreviewMode(native ? 'points' : 'video');
   app.source = src;
   src.on('metrics', (m) => {
+    // Native camera: the newest set of face points is kept only to draw the preview.
+    if (native && m.face && m.face.landmarks && m.face.landmarks.length) app.points = m.face.landmarks[m.face.landmarks.length - 1].value;
     if (app.signal.ingest(m)) {
       app.lastMetricsWall = nowS();
       if (calib.active) calib.sample();
     }
   });
   src.on('validation', (v) => { if (!app.validation || app.validation.name !== v.name) dlog({ ev: 'validation', name: v.name }); app.validation = v; });
-  src.on('status', (s) => { dlog({ ev: 'status', s }); if (s === 'running' && !$('banner').hidden && $('banner').classList.contains('info')) banner(null); });
-  src.on('recovering', (n) => { dlog({ ev: 'recovering', n }); banner(`SmartSpectra stopped (${app.lastErrorName || 'error'}). Restarting it, attempt ${n} of 3...`, 'info'); });
+  app.sdkDown = null;
+  src.on('status', (s) => { dlog({ ev: 'status', s }); if (s === 'running') { app.sdkDown = null; if (!$('banner').hidden && $('banner').classList.contains('info')) banner(null); } });
+  // The SDK stopped for good (not a dropped connection it is retrying): say why, and stop
+  // calibration with the real reason instead of a misleading "couldn't see your lips".
+  src.on('fatal', (name) => {
+    dlog({ ev: 'sdk-fatal', name });
+    app.sdkDown = name || 'error';
+    const why = ERRORS[name] || `SmartSpectra stopped (${name || 'error'}).`;
+    if (calib.active) { failCalibration(why); return; }
+    banner(app.screen === 'study' ? why + ' Keys still work: Space shows the answer, Y or N grades it.' : why);
+  });
+  src.on('recovering', (n) => { dlog({ ev: 'recovering', n }); banner(`The connection to Presage dropped. Reconnecting (attempt ${n} of 2)...`, 'info'); });
   src.on('insight', (n) => { app.insightPackets = n; renderPrivacyMini(); });
   src.on('stream', (stream) => { $('calib-video').srcObject = stream; $('study-video').srcObject = stream; for (const id of ['calib-video', 'study-video']) $(id).play().catch(() => {}); });
   src.on('error', (e) => {
     console.warn('[outloud] SDK error', e);
     dlog({ ev: 'sdk-error', name: e.name, retryable: e.retryable, message: e.message });
     app.lastErrorName = e.name;
-    if (e.retryable) return;
-    banner((ERRORS[e.name] || `SmartSpectra error ${e.name}: ${e.message}`));
+    // Errors that stop the SDK are reported through 'fatal' (or retried, for a dropped
+    // connection). The rest are frame-level hiccups the SDK recovers from on its own.
   });
   $('calib-sim').hidden = $('study-sim').hidden = src.kind !== 'simulated';
   setSourceChip();
@@ -128,7 +188,16 @@ async function startSource(kind) {
   try {
     await src.start();
   } catch (err) {
-    const name = err && err.name;
+    dlog({ ev: 'start-failed', native, name: err && (err.sdkName || err.name), message: err && err.message });
+    // The native camera could not open (driver, privacy setting, another app): fall back to
+    // the window's own camera, which goes through Chromium's camera stack instead.
+    if (native && err && err.sdkName !== 'AuthenticationFailed' && err.sdkName !== 'NoKey' && err.sdkName !== 'CreditExhausted') {
+      await stopSource();
+      banner('The background camera did not open, so Out Loud is using the window camera instead.', 'info');
+      return startSource(kind, true);
+    }
+    const name = err && (err.sdkName || err.name);
+    if (ERRORS[name]) { banner(ERRORS[name]); await stopSource(); return false; }
     if (name === 'NotAllowedError') banner('Camera permission was refused. Out Loud cannot read your lips without it; keys-only mode still works.');
     else if (name === 'NotFoundError' || name === 'NotReadableError') banner('No camera could be opened. Is another app using it?');
     else banner('Could not start SmartSpectra: ' + ((err && err.message) || err));
@@ -142,6 +211,7 @@ async function stopSource() {
   const src = app.source; app.source = null;
   if (src) { try { await src.stop(); } catch (e) { console.warn(e); } }
   $('calib-video').srcObject = null; $('study-video').srcObject = null;
+  app.points = null;
   setSourceChip();
 }
 
@@ -209,7 +279,7 @@ async function beginCalibration(kind) {
   show('calib');
   $('calib-actions').innerHTML = '<button class="ghost" id="btn-calib-cancel" type="button">Cancel</button>';
   $('btn-calib-cancel').onclick = cancelCalibration;
-  $('calib-say').textContent = 'Starting the camera...';
+  $('calib-say').textContent = 'Starting the camera and connecting to Presage. The first start loads the face models and can take 20 seconds on slow internet...';
   calib.active = true; calib.phase = -1; calib.data = new Calibration(); calib.waitingSince = nowS();
   renderPhases();
   const ok = await startSource(kind);
@@ -266,6 +336,17 @@ function finishCalibration() {
     : 'All set. Say each answer, then smile if you were right.') + check;
   btn('Start studying', 'primary', () => startStudy('camera')).focus();
   btn('Redo calibration', 'ghost', () => beginCalibration(app.source && app.source.kind === 'simulated' ? 'sim' : 'live'));
+}
+
+function failCalibration(why) {
+  calib.active = false;
+  dlog({ ev: 'calibration', ok: false, problems: ['sdk'], why, counts: app.signal.counts });
+  $('calib-say').textContent = why;
+  const acts = $('calib-actions');
+  acts.textContent = '';
+  const btn = (label, cls, fn) => { const b = document.createElement('button'); b.className = cls; b.type = 'button'; b.textContent = label; b.onclick = fn; acts.appendChild(b); return b; };
+  btn('Try again', 'primary', () => beginCalibration('live')).focus();
+  btn('Study with keys only', 'ghost', async () => { await stopSource(); startStudy('keys'); });
 }
 
 async function cancelCalibration() {
@@ -395,7 +476,9 @@ async function endStudy() {
   // the camera goes off at the end of every round
   app.lastKind = app.source ? (app.source.kind === 'simulated' ? 'sim' : 'live') : null;
   stopSource();
-  $('sum-title').textContent = s.missed ? 'Round done. A few to revisit.' : 'Round done. Clean sweep.';
+  const left = study.queue.remaining;
+  $('sum-title').textContent = left ? `Round ended early. ${left} card${left === 1 ? '' : 's'} still in the pile.`
+    : s.missed ? 'Round done. A few to revisit.' : (s.cards ? 'Round done. Clean sweep.' : 'Round ended.');
   $('sum-stats').innerHTML = '';
   const stat = (n, label) => { const d = document.createElement('div'); d.innerHTML = '<b></b><span></span>'; d.querySelector('b').textContent = n; d.querySelector('span').textContent = label; $('sum-stats').appendChild(d); };
   stat(s.cards, 'cards');
@@ -430,7 +513,7 @@ function drawLips(canvasId, t) {
   const W = c.width, H = c.height;
   ctx.clearRect(0, 0, W, H);
   const thr = app.signal.opts.speakActivity;
-  const top = Math.max(thr * 2.2, 0.5);
+  const top = Math.max(thr * 2.5, 0.2);
   const y = (v) => H - 3 - Math.min(1, v / top) * (H - 6);
   ctx.strokeStyle = '#5a5270'; ctx.setLineDash([3, 3]); ctx.beginPath(); ctx.moveTo(0, y(thr)); ctx.lineTo(W, y(thr)); ctx.stroke(); ctx.setLineDash([]);
   const pts = app.lipTrace;
@@ -457,6 +540,7 @@ function renderMeters(t, sig) {
   }
   $('dot-talk').className = 'dot' + (fresh() && sig.talking ? ' on' : '');
   drawLips(app.screen === 'calib' ? 'calib-lips' : 'study-lips', t);
+  if (app.previewMode === 'points') drawPoints(app.screen === 'calib' ? 'calib-points' : 'study-points');
   const hint = hintText();
   for (const id of ['calib-hint', 'study-hint']) { $(id).textContent = hint; $(id).className = 'cam-hint' + (app.validation && !app.validation.ok ? ' warn' : ''); }
   if (app.source) {
@@ -484,7 +568,7 @@ function renderPrivacyMini() {
   const live = app.source && app.source.kind === 'live';
   $('privacy-mini').innerHTML =
     `<b>Microphone:</b> never used<br>` +
-    `<b>Video:</b> ${app.source ? 'analysed on this computer, not saved' : 'camera off'}<br>` +
+    `<b>Video:</b> ${!app.source ? 'camera off' : app.source.native ? 'goes straight into the SDK on this computer; this window never receives it, nothing saved' : 'analysed on this computer, not saved'}<br>` +
     `<b>SDK telemetry:</b> ${app.config && app.config.telemetry ? 'on (TELEMETRY=on)' : 'off'}<br>` +
     `<b>AI insight packets:</b> ${live ? app.insightPackets : 0} received (Out Loud never asks for any)`;
 }
@@ -493,8 +577,8 @@ function renderPrivacyDialog() {
   const tel = app.config.telemetry;
   const items = [
     '<b>Camera.</b> Turns on only after you press "Turn on camera" and off when you finish the round, go back, or close the app. Out Loud asks for video only; the app refuses any microphone request.',
-    '<b>On-device analysis.</b> Frames go from the camera to the Presage SmartSpectra SDK running on this computer. Out Loud requests only face landmarks, the talking flag and expressions. It does not request pulse, breathing or HRV.',
-    '<b>What Out Loud keeps in memory.</b> Each set of face points is reduced at once to two numbers (lip gap, mouth width) and dropped. The last 4 seconds of lip movement are kept for the meter. Calibration thresholds live in memory and vanish when the app closes.',
+    '<b>On-device analysis.</b> The Presage SmartSpectra SDK runs in a background process on this computer and opens the webcam itself, so frames go from the camera straight into the SDK and this window never receives video. The preview shows the face points the SDK found, not your picture. Out Loud requests only face landmarks, the talking flag and expressions. It does not request pulse, breathing or HRV.',
+    '<b>What Out Loud keeps in memory.</b> Each set of face points is reduced at once to two numbers (lip gap, mouth width) and dropped; only the newest set is held, to draw the preview. The last 4 seconds of lip movement are kept for the meter. Calibration thresholds live in memory and vanish when the app closes.',
     `<b>What is saved to disk.</b> One file, progress.json: for each card, its id, its Leitner box and when it is due again. No images, video, face data or signal values. Delete it with the button below.`,
     `<b>Network.</b> The SDK sends your API key to Presage to authenticate the session, and Presage counts usage credits. SDK telemetry (aggregate session summaries, never frames or measured values) is ${tel ? 'ON because TELEMETRY=on is set in .env' : 'off (enableTelemetry: false); set TELEMETRY=on in .env to share it'}.`,
     '<b>AI.</b> Out Loud uses no AI service and never calls the SDK\'s LLM Insights. Presage documents automatic Insights built from pulse, HRV and breathing values; Out Loud requests none of those, and the study screen counts any insight packet that still arrives.',

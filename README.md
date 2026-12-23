@@ -28,10 +28,34 @@ Entry for the DEV [Presage SmartSpectra SDK Challenge: Round Two](https://dev.to
 | `face.landmarks` | Each set is reduced at once to two numbers: inner-lip gap and mouth width (in eye-distance units, so distance to the camera doesn't matter). Lip **movement** per second says "speaking". The points are then dropped. |
 | `face.talking` | Also counts as speaking. Either signal is enough. |
 | `face.expression` (HAPPY) | A HAPPY score above your personal threshold, held for 0.45 s, grades the card "got it". |
-| validation status | Shown on the camera picture as plain hints ("More light on your face, please"). |
+| validation status | Shown on the preview as plain hints ("More light on your face, please"). |
 
-Only `FACE_LANDMARKS`, `TALKING` and `EXPRESSIONS` are requested (`src/renderer/signals.js`). No pulse, breathing or
-HRV. Telemetry is off (`enableTelemetry: false`).
+Only `FACE_LANDMARKS`, `TALKING` and `EXPRESSIONS` are requested (`src/sdk-host.js`). No pulse, breathing or HRV.
+Telemetry is off (`enableTelemetry: false`).
+
+### Where the SDK runs, and why
+
+The SDK runs in its own background process (`src/sdk-host.js`, an Electron `utilityProcess`) and **opens the webcam
+itself** (`useCamera`). Frames go from the camera straight into the SDK; the app window never receives video. What the
+window gets is the decoded face metrics, and its preview draws the 468 face points the SDK found (lips in orange), not
+your picture. The API key stays in the main and background processes.
+
+This was not the first design. The first version used the SDK's renderer entry point (`useMediaStream`): the window
+opens the camera and streams every frame to the SDK. On the laptop it was built on (Intel i5-7200U, 2 cores, 8 GB) that
+path delivered **5 to 17 frames a second** to the SDK, even with a perfect 30 fps test video standing in for the camera,
+and the SDK stopped with `SustainedLowFrameRate` (it needs about 25). The window itself was mostly idle; the cost was
+moving ~36 MB/s of frames between processes. Measured with the same video, the SDK on its own handled about 23 frames
+a second. So capture moved into the SDK's process. The browser path is still there as a fallback (`CAMERA=browser`),
+and the app switches to it by itself if the native camera won't open.
+
+Other things learned by testing on that laptop:
+
+- The SDK re-checks usage credits with Presage during a session. On a slow, jittery connection this can end a session
+  with `NetworkError`; Out Loud restarts after that, at most twice. After `SustainedLowFrameRate` it does **not**
+  restart on its own, as Presage's docs ask, and tells you why instead.
+- Lip movement per second shrinks when fewer frames arrive, so the window stretches to hold at least four face sets,
+  and calibration relies on the speaking/quiet ratio (it stayed above 2x even at 4 frames a second on a recorded
+  speaker) rather than a fixed margin.
 
 **A 12-second calibration** learns your lips: 4 s quiet, 5 s counting aloud, 3 s smiling. Thresholds sit 40% of the way
 from your quiet level to your speaking level, and halfway between your neutral and smiling expression. The app then
@@ -84,7 +108,8 @@ You need [Node.js 20+](https://nodejs.org) and a webcam.
 | `PRESAGE_API_KEY` | (empty) | required for live signals |
 | `TELEMETRY` | `off` | `on` shares SDK session summaries with Presage |
 | `LITE` | `0` | `1` skips the expression model and reads smiles from mouth width (for slower laptops) |
-| `CAMERA_WIDTH` / `CAMERA_HEIGHT` | `640` / `480` | camera size handed to the SDK; try `1280` / `720` if face measurements never arrive |
+| `CAMERA_WIDTH` / `CAMERA_HEIGHT` | `640` / `480` | camera size handed to the SDK; try `1280` / `720` if face measurements are weak |
+| `CAMERA` | `native` | `browser` makes the window open the camera and stream frames to the SDK (slower; used automatically if the native camera fails) |
 | `SIMULATE` | `0` | `1` also shows the simulator button |
 
 ### Your own decks
@@ -104,11 +129,13 @@ back to box 0, and a missed card returns three cards later in the same round.
 ## Consent and data handling
 
 - **Camera:** off until you press *Turn on camera and calibrate* after reading the notice; off again at the end of each
-  round, when you go back, or when you close the app. Video only: the app's permission handler refuses any request that
-  includes the microphone, and only the app's own page can ask.
-- **Processing:** frames go to the SmartSpectra SDK running on this computer. Out Loud stores no images, video, landmarks
-  or signal values. Landmarks become two numbers in memory and are dropped; the meter keeps 4 seconds of lip movement.
-  Calibration thresholds are kept in memory only.
+  round, when you go back, or when you close the app (the background SDK process is stopped). The microphone is never
+  opened: the SDK captures video only, and in the browser fallback the app's permission handler refuses any request
+  that includes audio.
+- **Processing:** frames go from the camera into the SmartSpectra SDK in a background process on this computer. The
+  app window never receives video; it shows the face points instead. Out Loud stores no images, video, landmarks or
+  signal values. Each landmark set becomes two numbers in memory and is dropped (the newest set is kept only to draw
+  the preview); the meter keeps 4 seconds of lip movement. Calibration thresholds are kept in memory only.
 - **Stored on disk:** `progress.json` in the app's user-data folder, holding card ids, Leitner boxes and due dates. The
   *Your data* dialog shows the path and has a *Delete my saved progress* button.
 - **Network:** the SDK authenticates your API key with Presage, and Presage counts usage credits. SDK telemetry is off
@@ -128,9 +155,14 @@ npm run smoke # launches the real Electron app headless-ish, checks both bridges
 npm run web   # browser simulator
 ```
 
-Layout: `main.js` (Electron main, `.env`, IPC, camera permission), `src/preload.js` (SDK bridge + small app API, bundled
-by esbuild because sandboxed preloads can't `require` files), `src/renderer/detector.js` (signals → speaking/smiling,
-calibration, card state machine), `src/renderer/deck.js` (deck parser, Leitner), `src/renderer/signals.js` (SDK and
+Testing without a webcam: `OUTLOUD_TEST_VIDEO=C:/path/clip.avi npm start` makes the background SDK read a video file
+instead of the camera (the Windows build reads MJPEG `.avi`; it would not open H.264 `.mp4`). `OUTLOUD_DEBUG_FILE=<path>`
+writes numbers-only diagnostics (frames accepted per second, thresholds, card events) to a file.
+
+Layout: `main.js` (Electron main, `.env`, IPC, background SDK process, camera permission), `src/sdk-host.js` (the SDK
+with native camera capture, in a `utilityProcess`), `src/preload.js` (SDK bridge + small app API, bundled by esbuild
+because sandboxed preloads can't `require` files), `src/renderer/detector.js` (signals → speaking/smiling, calibration,
+card state machine), `src/renderer/deck.js` (deck parser, Leitner), `src/renderer/signals.js` (native, browser and
 simulator sources), `src/renderer/app.js` (screens).
 
 The Electron main/preload wiring follows Presage's
