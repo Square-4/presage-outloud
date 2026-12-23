@@ -20,6 +20,7 @@ contextBridge.exposeInMainWorld('outloudHost', {
   sdkStop: () => ipcRenderer.invoke('outloud:sdk:stop'),
   sdkRestart: () => ipcRenderer.invoke('outloud:sdk:restart'),
   browserKey: () => ipcRenderer.invoke('outloud:browserKey'),
+  nativeFailed: () => ipcRenderer.invoke('outloud:nativeFailed'),
   onSdk: (fn) => {
     const handler = (_e, msg) => fn(msg);
     ipcRenderer.on('outloud:sdk', handler);

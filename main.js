@@ -75,11 +75,15 @@ ipcMain.handle('outloud:config', () => ({ ...config, apiKey: config.camera === '
 // ---- background SDK process (native camera) --------------------------------------------
 let host = null;
 let hostWin = null;
+let nativeFailed = false; // the background camera could not start, so the window path may need the key
 function toWindow(msg) { if (hostWin && !hostWin.isDestroyed()) hostWin.webContents.send('outloud:sdk', msg); }
 function ensureHost() {
   if (host) return host;
   host = utilityProcess.fork(path.join(ROOT, 'src', 'sdk-host.js'), [], { serviceName: 'Out Loud SmartSpectra', stdio: 'inherit', env: process.env });
-  host.on('message', (msg) => toWindow(msg));
+  host.on('message', (msg) => {
+    if (msg && msg.kind === 'startFailed') nativeFailed = true;
+    toWindow(msg);
+  });
   host.on('exit', (code) => { host = null; toWindow({ kind: 'hostExit', code }); });
   return host;
 }
@@ -99,8 +103,10 @@ ipcMain.handle('outloud:sdk:stop', () => new Promise((resolve) => {
   h.on('message', onMsg);
   h.postMessage({ kind: 'stop' });
 }));
-// Only for the browser-camera fallback, used when the native camera cannot open.
-ipcMain.handle('outloud:browserKey', () => config.apiKey);
+// Only for the browser-camera path: when CAMERA=browser, or after the native camera failed.
+// Otherwise the window does not get the key.
+ipcMain.handle('outloud:browserKey', () => (config.camera === 'browser' || nativeFailed ? config.apiKey : ''));
+ipcMain.handle('outloud:nativeFailed', () => { nativeFailed = true; return true; });
 ipcMain.handle('outloud:sdk:restart', () => { if (host) host.postMessage({ kind: 'restart' }); return !!host; });
 app.on('before-quit', () => { if (host) { try { host.kill(); } catch { /* gone */ } } });
 ipcMain.handle('outloud:decks', () => listDecks());

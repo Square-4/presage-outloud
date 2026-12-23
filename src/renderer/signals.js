@@ -74,6 +74,9 @@ class LiveSource extends Emitter {
     this.sdk = sdk;
     sdk.on('processingStatus', (s) => {
       this.emit('status', nameOf(ProcessingStatus, s).toLowerCase());
+      // Running again after a reconnect: forget the old error, so a later stop is judged
+      // on its own reason, not on the NetworkError from before.
+      if (s === ProcessingStatus.kRunning) this.lastErrorCode = null;
       // A network hiccup (the SDK re-checks usage credits during a session) puts the SDK in
       // kError. Restart it, at most twice. Every other error waits for the user: Presage asks
       // hosts not to restart automatically after SustainedLowFrameRate, for example.
@@ -232,18 +235,21 @@ class NativeSource extends Emitter {
       }
       case 'status':
         this.emit('status', m.status);
+        if (m.status === 'running') { this.lastErrorCode = null; this.lastErrorName = null; }
         if (m.error && !this.stopping && !this.pending) {
           // The 'error' message naming the reason can arrive just after this status, so
           // decide a moment later. Same policy as the window-side path: restart only after
           // a dropped connection; everything else waits for the user.
           setTimeout(() => {
             if (this.stopping) return;
-            if (this.lastErrorName === 'NetworkError' && this.retries < 2) {
+            const reason = this.lastErrorName;
+            this.lastErrorCode = null; this.lastErrorName = null;
+            if (reason === 'NetworkError' && this.retries < 2) {
               this.retries++;
               this.emit('recovering', this.retries);
               setTimeout(() => { if (!this.stopping) this.host.sdkRestart(); }, 1500);
             } else {
-              this.emit('fatal', this.lastErrorName || 'error');
+              this.emit('fatal', reason || 'error');
             }
           }, 150);
         }

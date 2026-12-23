@@ -168,6 +168,15 @@ async function startSource(kind, forceBrowser = false) {
   src.on('fatal', (name) => {
     dlog({ ev: 'sdk-fatal', name });
     app.sdkDown = name || 'error';
+    // The background camera opened, then failed (for example another app took it): switch
+    // to the window camera, as when it fails to open at all.
+    if (src.native && name === 'InputUnavailable' && app.source === src) {
+      if (host.nativeFailed) host.nativeFailed();
+      const wasCalibrating = calib.active;
+      banner('The background camera stopped, so Out Loud is switching to the window camera.', 'info');
+      stopSource().then(() => (wasCalibrating ? beginCalibration('live', true) : startSource('live', true)));
+      return;
+    }
     const why = ERRORS[name] || `SmartSpectra stopped (${name || 'error'}).`;
     if (calib.active) { failCalibration(why); return; }
     banner(app.screen === 'study' ? why + ' Keys still work: Space shows the answer, Y or N grades it.' : why);
@@ -274,15 +283,15 @@ function renderPhases() {
   });
 }
 
-async function beginCalibration(kind) {
-  banner(null);
+async function beginCalibration(kind, forceBrowser = false) {
+  if (!forceBrowser) banner(null);
   show('calib');
   $('calib-actions').innerHTML = '<button class="ghost" id="btn-calib-cancel" type="button">Cancel</button>';
   $('btn-calib-cancel').onclick = cancelCalibration;
   $('calib-say').textContent = 'Starting the camera and connecting to Presage. The first start loads the face models and can take 20 seconds on slow internet...';
   calib.active = true; calib.phase = -1; calib.data = new Calibration(); calib.waitingSince = nowS();
   renderPhases();
-  const ok = await startSource(kind);
+  const ok = await startSource(kind, forceBrowser);
   if (!ok) { calib.active = false; show('home'); return; }
   app.mode = 'camera';
   $('calib-say').textContent = 'Waiting for the first face measurements (the SDK warms up for a few seconds)...';

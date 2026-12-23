@@ -38,7 +38,8 @@ Telemetry is off (`enableTelemetry: false`).
 The SDK runs in its own background process (`src/sdk-host.js`, an Electron `utilityProcess`) and **opens the webcam
 itself** (`useCamera`). Frames go from the camera straight into the SDK; the app window never receives video. What the
 window gets is the decoded face metrics, and its preview draws the 468 face points the SDK found (lips in orange), not
-your picture. The API key stays in the main and background processes.
+your picture. The API key stays in the main and background processes; the window only gets it if the app has to
+fall back to the window camera.
 
 This was not the first design. The first version used the SDK's renderer entry point (`useMediaStream`): the window
 opens the camera and streams every frame to the SDK. On the laptop it was built on (Intel i5-7200U, 2 cores, 8 GB) that
