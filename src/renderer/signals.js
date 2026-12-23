@@ -57,6 +57,10 @@ class LiveSource extends Emitter {
       video: { width: { ideal: this.opts.width }, height: { ideal: this.opts.height }, frameRate: { ideal: 30 } },
     });
     this.emit('stream', this.stream);
+    const track = this.stream.getVideoTracks()[0];
+    const set = track && track.getSettings ? track.getSettings() : {};
+    this.camera = { width: set.width, height: set.height, fps: set.frameRate };
+    this.sent = 0; this.dropped = 0; this.retries = 0; this.stopping = false;
 
     const sdk = new SmartSpectraSDK({
       apiKey: this.opts.apiKey,
@@ -65,7 +69,21 @@ class LiveSource extends Emitter {
       enableAccumulatedOutput: false,
     });
     this.sdk = sdk;
-    sdk.on('processingStatus', (s) => this.emit('status', nameOf(ProcessingStatus, s).toLowerCase()));
+    sdk.on('processingStatus', (s) => {
+      this.emit('status', nameOf(ProcessingStatus, s).toLowerCase());
+      // A transient failure (for example a network hiccup) puts the SDK in kError and stops
+      // processing. Rebuild and restart it a few times instead of leaving the user stuck.
+      if (s === ProcessingStatus.kError && !this.stopping && this.retries < 3) {
+        this.retries++;
+        this.emit('recovering', this.retries);
+        setTimeout(async () => {
+          if (this.stopping || this.sdk !== sdk) return;
+          try { await sdk.reset(); await sdk.start(); } catch (e) { this.emit('error', { name: 'RestartFailed', message: String((e && e.message) || e), retryable: false }); }
+        }, 1500);
+      }
+    });
+    // Frames the SDK accepted vs dropped: tells a slow camera apart from a busy CPU.
+    sdk.on('frameSentThrough', (ok) => { if (ok) this.sent++; else this.dropped++; });
     sdk.on('validationStatus', (code, _ts, hint) => {
       this.emit('validation', { code, name: nameOf(ValidationCode, code), ok: code === ValidationCode.kOk,
         tuning: code === ValidationCode.kCameraTuning, hint: hint || '' });
@@ -86,7 +104,10 @@ class LiveSource extends Emitter {
     await sdk.start();
   }
 
+  diag() { return { camera: this.camera, sent: this.sent, dropped: this.dropped, retries: this.retries }; }
+
   async stop() {
+    this.stopping = true;
     const sdk = this.sdk; this.sdk = null;
     if (sdk) {
       try { await sdk.stop(); } catch { /* already stopped */ }

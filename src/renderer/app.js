@@ -100,6 +100,7 @@ async function startSource(kind) {
   app.signal.setThresholds({ ...DEFAULTS });
   app.validation = null;
   app.insightPackets = 0;
+  app.prevSent = 0; app.prevDropped = 0; app.fpsIn = null; app.dropIn = null;
   const src = kind === 'sim' ? new SimSource()
     : new LiveSource({ apiKey: app.config.apiKey, lite: app.config.lite, telemetry: app.config.telemetry, width: app.config.width, height: app.config.height });
   app.source = src;
@@ -110,12 +111,14 @@ async function startSource(kind) {
     }
   });
   src.on('validation', (v) => { if (!app.validation || app.validation.name !== v.name) dlog({ ev: 'validation', name: v.name }); app.validation = v; });
-  src.on('status', (s) => dlog({ ev: 'status', s }));
+  src.on('status', (s) => { dlog({ ev: 'status', s }); if (s === 'running' && !$('banner').hidden && $('banner').classList.contains('info')) banner(null); });
+  src.on('recovering', (n) => { dlog({ ev: 'recovering', n }); banner(`SmartSpectra stopped (${app.lastErrorName || 'error'}). Restarting it, attempt ${n} of 3...`, 'info'); });
   src.on('insight', (n) => { app.insightPackets = n; renderPrivacyMini(); });
   src.on('stream', (stream) => { $('calib-video').srcObject = stream; $('study-video').srcObject = stream; for (const id of ['calib-video', 'study-video']) $(id).play().catch(() => {}); });
   src.on('error', (e) => {
     console.warn('[outloud] SDK error', e);
     dlog({ ev: 'sdk-error', name: e.name, retryable: e.retryable, message: e.message });
+    app.lastErrorName = e.name;
     if (e.retryable) return;
     banner((ERRORS[e.name] || `SmartSpectra error ${e.name}: ${e.message}`));
   });
@@ -471,6 +474,7 @@ function renderMeters(t, sig) {
       `HAPPY         ${sig.happy == null ? '-' : sig.happy.toFixed(0)} / smile ≥ ${o.smileHappy.toFixed(0)}`,
       `talking flag  ${sig.talking}   speaking ${sig.speaking}   smiling ${sig.smiling}`,
       `flow          ${study.flow ? study.flow.state : '-'}`,
+      app.source && app.source.camera ? `camera        ${app.source.camera.width}x${app.source.camera.height} @ ${app.source.camera.fps} fps · SDK took ${app.fpsIn || '-'}/s, dropped ${app.dropIn || '-'}/s` : '',
       app.calibration ? `calib         ${JSON.stringify(app.calibration.stats, (k, v) => typeof v === 'number' ? +v.toFixed(3) : v)}` : '',
     ].join('\n');
   }
@@ -509,6 +513,13 @@ function logicTick() {
   const t = nowS();
   const sig = liveSnapshot();
   if (app.source && t - lastDlog > 2) {
+    const d = app.source.diag ? app.source.diag() : null;
+    if (d) {
+      app.fpsIn = ((d.sent - (app.prevSent || 0)) / (t - lastDlog)).toFixed(1);
+      app.dropIn = ((d.dropped - (app.prevDropped || 0)) / (t - lastDlog)).toFixed(1);
+      app.prevSent = d.sent; app.prevDropped = d.dropped;
+      dlog({ ev: 'diag', camera: d.camera, sentPerS: +app.fpsIn, droppedPerS: +app.dropIn, retries: d.retries });
+    }
     lastDlog = t;
     dlog({ ev: 'sig', screen: app.screen, fresh: fresh(), face: sig.face, act: +sig.activity.toFixed(3), thr: +app.signal.opts.speakActivity.toFixed(3),
       talking: sig.talking, happy: sig.happy == null ? null : +sig.happy.toFixed(0), width: sig.width == null ? null : +sig.width.toFixed(3), counts: app.signal.counts });

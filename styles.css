@@ -113,9 +113,11 @@ canvas { width: 100%; height: 40px; background: var(--ink); border-radius: 8px; 
   display: flex; flex-direction: column; }
 .card-rule { display: none; }
 .card-q { font: 600 28px/1.3 var(--serif); min-height: 40px; padding-bottom: 16px; margin: 0 -40px; padding-left: 40px; padding-right: 40px; border-bottom: 2px solid var(--rule); }
-.card-a { position: relative; flex: 1; min-height: 170px; margin: 0 -40px -30px; padding: 26px 40px 30px; border-radius: 0 0 10px 10px;
-  background-image: repeating-linear-gradient(to bottom, transparent 0 33px, var(--blue-rule) 33px 34px); background-position: 0 14px; }
-.answer-text { font: 24px/1.4 var(--serif); color: #2b4a7a; transition: filter 600ms ease, opacity 600ms ease; }
+.card-a { position: relative; flex: 1; min-height: 170px; margin: 0 -40px -30px; padding: 20px 40px 30px; border-radius: 0 0 10px 10px;
+  /* one 36px ruled band per line of answer text; bands start where the text starts (padding-top) */
+  background-image: linear-gradient(var(--paper), var(--paper)), repeating-linear-gradient(to bottom, transparent 0 35px, var(--blue-rule) 35px 36px);
+  background-size: 100% 20px, auto; background-repeat: no-repeat, repeat; background-position: 0 0, 0 20px; }
+.answer-text { font: 24px/36px var(--serif); color: #2b4a7a; transition: filter 600ms ease, opacity 600ms ease; }
 .fog { position: absolute; inset: 6px 0 0; border-radius: 10px; display: flex; align-items: center; justify-content: center;
   background: rgba(247, 242, 231, 0.55); backdrop-filter: blur(9px); transition: opacity 650ms ease, backdrop-filter 650ms ease; }
 .fog span { font: 600 15px var(--sans); letter-spacing: 0.4px; color: #5b5266; padding: 8px 16px; border-radius: 999px; background: rgba(255, 255, 255, 0.75); border: 1px dashed #b5aac2; }
