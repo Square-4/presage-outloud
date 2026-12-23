@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert');
-const { parseDeck, buildSession, grade, SessionQueue, DAY, countDue } = require('../src/renderer/deck');
+const { parseDeck, buildSession, grade, SessionQueue, DAY, countDue, addLocalDays } = require('../src/renderer/deck');
 
 const TEXT = '# title: Demo\n# about: x\nQ1 | A1\nQ2 :: A2\nbad line\nQ1 | dup\n\nQ3|A3\n';
 
@@ -20,7 +20,7 @@ test('leitner: right moves up a box, wrong resets and is due now', () => {
   const d = parseDeck(TEXT, 'demo');
   const now = 1_000_000;
   let p = grade({}, 'demo', d.cards[0].id, true, now);
-  assert.deepEqual(p.demo[d.cards[0].id], { box: 1, due: now + DAY });
+  assert.deepEqual(p.demo[d.cards[0].id], { box: 1, due: addLocalDays(now, 1) });
   p = grade(p, 'demo', d.cards[0].id, true, now);
   assert.equal(p.demo[d.cards[0].id].box, 2);
   p = grade(p, 'demo', d.cards[0].id, false, now);
@@ -52,4 +52,17 @@ test('missed card returns later in the round, then is given up after 3 tries', (
   q2.answer(false); q2.answer(false); q2.answer(false);
   assert.equal(q2.remaining, 0);
   assert.equal(q2.summary().missed, 1);
+});
+
+test('due dates fall at the start of a local day: graded at 9 pm, due the next morning', () => {
+  const evening = new Date(2026, 11, 24, 21, 0, 0).getTime();
+  const p = grade({}, 'x', 'c', true, evening);
+  assert.equal(p.x.c.due, new Date(2026, 11, 25, 0, 0, 0).getTime());
+  const nextEvening = new Date(2026, 11, 25, 20, 0, 0).getTime();
+  assert.equal(countDue({ id: 'x', cards: [{ id: 'c' }] }, p, nextEvening).due, 1);
+});
+
+test('parser: spaced :: wins over a :: inside the question, # cards, list markers', () => {
+  const d = parseDeck('std::move does what? :: casts to an rvalue\n#include adds what? | a header\n# just a comment | not a card\n- Capital of Peru | Lima\n', 'x');
+  assert.deepEqual(d.cards.map((c) => [c.q, c.a]), [['std::move does what?', 'casts to an rvalue'], ['#include adds what?', 'a header'], ['Capital of Peru', 'Lima']]);
 });

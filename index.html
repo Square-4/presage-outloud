@@ -49,7 +49,8 @@
           <li><b>Never the microphone.</b> Out Loud never asks for it. Speaking is read from your lips.</li>
           <li><b>Video stays on this computer.</b> The SmartSpectra SDK opens the camera itself and analyses
             frames on-device. This window never receives your video: the preview shows face points, not your
-            picture. Out Loud stores no images, no video and no face data.</li>
+            picture. (If the background camera cannot open, the window opens it instead and shows your live
+            picture; still on this computer.) Out Loud stores no images, no video and no face data.</li>
           <li><b>What is saved:</b> only which cards you knew and when each is due again.
             Delete it any time under <i>Your data</i>.</li>
           <li><b>Network:</b> the SDK checks your Presage API key and usage credits with Presage's servers
@@ -76,7 +77,7 @@
         <div class="sim-note" id="calib-sim" hidden>SIMULATED: hold <kbd>T</kbd> to talk, <kbd>S</kbd> to smile</div>
       </div>
       <div class="calib-side">
-        <h2>Fifteen seconds to learn your face</h2>
+        <h2>Twelve seconds to learn your face</h2>
         <p class="muted">Everyone's lips move differently. Out Loud measures yours once, keeps the three
           thresholds in memory and forgets them when you close the app.</p>
         <ol class="phases" id="phases"></ol>

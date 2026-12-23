@@ -133,17 +133,22 @@ const ERRORS = {
   SustainedLowFrameRate: 'SmartSpectra stopped: fewer than about 25 camera frames a second reached it, the minimum Presage asks for. Close other apps, plug in the charger, add light, then try again.',
   RestartFailed: 'SmartSpectra could not restart after a dropped connection. Try again.',
   InputUnavailable: 'The camera is not available. Close other apps that use it and try again.',
+  HostExited: 'The background SmartSpectra process stopped unexpectedly. Try again.',
 };
+// The background camera failed once this run: use the window camera from then on.
+function nativeAllowed() { return !app.nativeFailed && app.config.camera !== 'browser'; }
+function markNativeFailed() { app.nativeFailed = true; if (host.nativeFailed) host.nativeFailed(); }
 
 // ---- source lifecycle ------------------------------------------------------------------
 async function startSource(kind, forceBrowser = false) {
   await stopSource();
   app.signal.reset();
+  app.lastMetricsWall = 0; // the old source's last packet must not count as "fresh"
   app.signal.setThresholds({ ...DEFAULTS });
   app.validation = null;
   app.insightPackets = 0;
   app.prevSent = 0; app.prevDropped = 0; app.fpsIn = null; app.dropIn = null;
-  const native = kind !== 'sim' && !forceBrowser && app.config.camera !== 'browser' && typeof host.sdkStart === 'function';
+  const native = kind !== 'sim' && !forceBrowser && nativeAllowed() && typeof host.sdkStart === 'function';
   let browserKey = app.config.apiKey;
   if (kind !== 'sim' && !native && !browserKey && host.browserKey) browserKey = await host.browserKey();
   const src = kind === 'sim' ? new SimSource()
@@ -152,7 +157,9 @@ async function startSource(kind, forceBrowser = false) {
   app.points = null;
   setPreviewMode(native ? 'points' : 'video');
   app.source = src;
-  src.on('metrics', (m) => {
+  // Events from a source that has since been replaced (it can still be shutting down) are ignored.
+  const on = (ev, fn) => src.on(ev, (...a) => { if (app.source === src) fn(...a); });
+  on('metrics', (m) => {
     // Native camera: the newest set of face points is kept only to draw the preview.
     if (native && m.face && m.face.landmarks && m.face.landmarks.length) app.points = m.face.landmarks[m.face.landmarks.length - 1].value;
     if (app.signal.ingest(m)) {
@@ -160,31 +167,37 @@ async function startSource(kind, forceBrowser = false) {
       if (calib.active) calib.sample();
     }
   });
-  src.on('validation', (v) => { if (!app.validation || app.validation.name !== v.name) dlog({ ev: 'validation', name: v.name }); app.validation = v; });
+  on('validation', (v) => { if (!app.validation || app.validation.name !== v.name) dlog({ ev: 'validation', name: v.name }); app.validation = v; });
   app.sdkDown = null;
-  src.on('status', (s) => { dlog({ ev: 'status', s }); if (s === 'running') { app.sdkDown = null; if (!$('banner').hidden && $('banner').classList.contains('info')) banner(null); } });
+  on('status', (s) => { dlog({ ev: 'status', s }); if (s === 'running') { app.sdkDown = null; if (!$('banner').hidden && $('banner').classList.contains('info')) banner(null); } });
   // The SDK stopped for good (not a dropped connection it is retrying): say why, and stop
   // calibration with the real reason instead of a misleading "couldn't see your lips".
-  src.on('fatal', (name) => {
+  on('fatal', (name) => {
     dlog({ ev: 'sdk-fatal', name });
     app.sdkDown = name || 'error';
     // The background camera opened, then failed (for example another app took it): switch
     // to the window camera, as when it fails to open at all.
-    if (src.native && name === 'InputUnavailable' && app.source === src) {
-      if (host.nativeFailed) host.nativeFailed();
+    if (src.native && (name === 'InputUnavailable' || name === 'HostExited')) {
+      markNativeFailed();
       const wasCalibrating = calib.active;
       banner('The background camera stopped, so Out Loud is switching to the window camera.', 'info');
-      stopSource().then(() => (wasCalibrating ? beginCalibration('live', true) : startSource('live', true)));
+      stopSource().then(async () => {
+        if (app.source || (app.screen !== 'calib' && app.screen !== 'study')) return; // user moved on
+        if (wasCalibrating) { beginCalibration('live', true); return; }
+        const ok = await startSource('live', true);
+        // keep this session's calibration: same person, same light
+        if (ok === true && app.calibration) app.signal.setThresholds(app.calibration.thresholds);
+      });
       return;
     }
     const why = ERRORS[name] || `SmartSpectra stopped (${name || 'error'}).`;
     if (calib.active) { failCalibration(why); return; }
     banner(app.screen === 'study' ? why + ' Keys still work: Space shows the answer, Y or N grades it.' : why);
   });
-  src.on('recovering', (n) => { dlog({ ev: 'recovering', n }); banner(`The connection to Presage dropped. Reconnecting (attempt ${n} of 2)...`, 'info'); });
-  src.on('insight', (n) => { app.insightPackets = n; renderPrivacyMini(); });
-  src.on('stream', (stream) => { $('calib-video').srcObject = stream; $('study-video').srcObject = stream; for (const id of ['calib-video', 'study-video']) $(id).play().catch(() => {}); });
-  src.on('error', (e) => {
+  on('recovering', (n) => { dlog({ ev: 'recovering', n }); banner(`The connection to Presage dropped. Reconnecting (attempt ${n} of 2)...`, 'info'); });
+  on('insight', (n) => { app.insightPackets = n; renderPrivacyMini(); });
+  on('stream', (stream) => { $('calib-video').srcObject = stream; $('study-video').srcObject = stream; for (const id of ['calib-video', 'study-video']) $(id).play().catch(() => {}); });
+  on('error', (e) => {
     console.warn('[outloud] SDK error', e);
     dlog({ ev: 'sdk-error', name: e.name, retryable: e.retryable, message: e.message });
     app.lastErrorName = e.name;
@@ -196,11 +209,14 @@ async function startSource(kind, forceBrowser = false) {
   renderPrivacyMini();
   try {
     await src.start();
+    if (app.source !== src) return 'stale'; // cancelled or replaced while starting
   } catch (err) {
+    if (app.source !== src) return 'stale';
     dlog({ ev: 'start-failed', native, name: err && (err.sdkName || err.name), message: err && err.message });
     // The native camera could not open (driver, privacy setting, another app): fall back to
     // the window's own camera, which goes through Chromium's camera stack instead.
     if (native && err && err.sdkName !== 'AuthenticationFailed' && err.sdkName !== 'NoKey' && err.sdkName !== 'CreditExhausted') {
+      markNativeFailed();
       await stopSource();
       banner('The background camera did not open, so Out Loud is using the window camera instead.', 'info');
       return startSource(kind, true);
@@ -236,7 +252,7 @@ function renderDecks() {
     row.innerHTML = `<input type="radio" name="deck"><div><div class="deck-title"></div><div class="deck-about"></div></div><div class="deck-count"></div>`;
     row.querySelector('input').checked = d.id === app.deckId;
     row.querySelector('.deck-title').textContent = d.title;
-    row.querySelector('.deck-about').textContent = d.about || `${d.cards.length} cards`;
+    row.querySelector('.deck-about').textContent = (d.about || `${d.cards.length} cards`) + (d.skipped ? ` · ${d.skipped} line${d.skipped === 1 ? '' : 's'} skipped (no "question | answer")` : '');
     row.querySelector('.deck-count').innerHTML = `<b>${c.due}</b> due · <b>${c.fresh}</b> new<br>${c.total} cards`;
     row.addEventListener('click', () => { app.deckId = d.id; renderDecks(); });
     list.appendChild(row);
@@ -289,10 +305,15 @@ async function beginCalibration(kind, forceBrowser = false) {
   $('calib-actions').innerHTML = '<button class="ghost" id="btn-calib-cancel" type="button">Cancel</button>';
   $('btn-calib-cancel').onclick = cancelCalibration;
   $('calib-say').textContent = 'Starting the camera and connecting to Presage. The first start loads the face models and can take 20 seconds on slow internet...';
-  calib.active = true; calib.phase = -1; calib.data = new Calibration(); calib.waitingSince = nowS();
+  // Calibration only starts listening once the new source is running: while the old one shuts
+  // down, its last packets would otherwise start the 12-second clock with no face to measure.
+  calib.active = false; calib.phase = -1; calib.data = new Calibration();
   renderPhases();
   const ok = await startSource(kind, forceBrowser);
-  if (!ok) { calib.active = false; show('home'); return; }
+  if (ok === 'stale') return;
+  if (!ok) { show('home'); return; }
+  if (app.screen !== 'calib') return; // cancelled while the camera was starting
+  calib.active = true; calib.waitingSince = nowS();
   app.mode = 'camera';
   $('calib-say').textContent = 'Waiting for the first face measurements (the SDK warms up for a few seconds)...';
 }
@@ -365,7 +386,7 @@ async function cancelCalibration() {
 }
 
 // ---- study ---------------------------------------------------------------------------------
-const study = { queue: null, flow: null, deck: null, busy: false, cardStart: 0, results: [] };
+const study = { queue: null, flow: null, deck: null, busy: false, cardStart: 0, results: [], timers: [], free: false, ended: true };
 
 function currentDeck() { return app.decks.find((d) => d.id === app.deckId) || app.decks[0]; }
 
@@ -374,8 +395,14 @@ function startStudy(mode) {
   const deck = currentDeck();
   if (!deck) { banner('No decks found in the decks folder.'); show('home'); return; }
   let cards = buildSession(deck, app.progress, Date.now(), SESSION_SIZE);
-  if (!cards.length) cards = deck.cards.slice(0, SESSION_SIZE); // nothing due: free practice
+  // Nothing due: free practice. Those answers do not move any card's schedule, or one evening
+  // of "Another round" would push every card 16 days away.
+  study.free = !cards.length;
+  if (study.free) cards = deck.cards.slice(0, SESSION_SIZE);
   study.deck = deck;
+  study.timers.forEach(clearTimeout); study.timers = [];
+  study.ended = false;
+  if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
   study.queue = new SessionQueue(cards);
   study.results = cards.map(() => null);
   study.flow = new CardFlow(app.smileOff || mode !== 'camera' ? { gradeWindowS: Infinity } : {});
@@ -397,6 +424,7 @@ function renderDots() {
 }
 
 function showCard() {
+  if (!study.flow || study.ended) return;
   const card = study.queue.current;
   if (!card) { endStudy(); return; }
   const el = $('card');
@@ -451,11 +479,13 @@ async function finishCard(got) {
   el.classList.add(got ? 'got' : 'again');
   $('grade').hidden = true;
   $('prompt').textContent = '';
-  app.progress = grade(app.progress, study.deck.id, card.id, got, Date.now());
-  host.saveProgress(app.progress).catch((e) => console.warn('save failed', e));
+  if (!study.free) {
+    app.progress = grade(app.progress, study.deck.id, card.id, got, Date.now());
+    host.saveProgress(app.progress).catch((e) => console.warn('save failed', e));
+  }
   study.queue.answer(got, study.flow.spokenFirst);
-  setTimeout(() => { el.classList.add(got ? 'leave-right' : 'leave-left'); }, 650);
-  setTimeout(showCard, 1150);
+  study.timers.push(setTimeout(() => { el.classList.add(got ? 'leave-right' : 'leave-left'); }, 650));
+  study.timers.push(setTimeout(showCard, 1150));
 }
 
 function studyTick(t, sig) {
@@ -479,6 +509,9 @@ function studyTick(t, sig) {
 }
 
 async function endStudy() {
+  if (study.ended) return;
+  study.ended = true;
+  study.timers.forEach(clearTimeout); study.timers = [];
   const s = study.queue.summary();
   dlog({ ev: 'round', summary: s, speech: study.speech, reveals: study.reveals, grades: study.grades, counts: app.signal.counts, insights: app.insightPackets });
   study.flow = null;
@@ -504,6 +537,11 @@ async function endStudy() {
     p.textContent = `How the camera did: ${rv.auto} of ${rv.auto + rv.manual} answers were revealed by your lips alone` +
       ` (${rv.manual} needed Space). While you answered, lip movement saw you speaking ${pct(sp.lips, sp.frames)} of the time` +
       ` and the SDK's talking flag ${pct(sp.flag, sp.frames)}. Grades: ${gr.smile} by smile, ${gr.timeout} by timeout, ${gr.keys} by key.`;
+    list.appendChild(p);
+  }
+  if (study.free) {
+    const p = document.createElement('p'); p.className = 'small muted';
+    p.textContent = 'Free practice: nothing in this deck was due, so these answers did not change when any card comes back.';
     list.appendChild(p);
   }
   const missed = study.queue.done.filter((d) => !d.got || d.tries > 1);
@@ -586,7 +624,10 @@ function renderPrivacyDialog() {
   const tel = app.config.telemetry;
   const items = [
     '<b>Camera.</b> Turns on only after you press "Turn on camera" and off when you finish the round, go back, or close the app. Out Loud asks for video only; the app refuses any microphone request.',
-    '<b>On-device analysis.</b> The Presage SmartSpectra SDK runs in a background process on this computer and opens the webcam itself, so frames go from the camera straight into the SDK and this window never receives video. The preview shows the face points the SDK found, not your picture. Out Loud requests only face landmarks, the talking flag and expressions. It does not request pulse, breathing or HRV.',
+    (nativeAllowed()
+      ? '<b>On-device analysis.</b> The Presage SmartSpectra SDK runs in a background process on this computer and opens the webcam itself, so frames go from the camera straight into the SDK and this window never receives video. The preview shows the face points the SDK found, not your picture.'
+      : '<b>On-device analysis.</b> This run uses the window camera (CAMERA=browser, or the background camera could not open): the window opens the camera, shows your live picture and passes the frames to the Presage SmartSpectra SDK on this computer. Nothing leaves the computer and nothing is saved.') +
+      ' Out Loud requests only face landmarks, the talking flag and expressions. It does not request pulse, breathing or HRV.',
     '<b>What Out Loud keeps in memory.</b> Each set of face points is reduced at once to two numbers (lip gap, mouth width) and dropped; only the newest set is held, to draw the preview. The last 4 seconds of lip movement are kept for the meter. Calibration thresholds live in memory and vanish when the app closes.',
     `<b>What is saved to disk.</b> One file, progress.json: for each card, its id, its Leitner box and when it is due again. No images, video, face data or signal values. Delete it with the button below.`,
     `<b>Network.</b> The SDK sends your API key to Presage to authenticate the session, and Presage counts usage credits. SDK telemetry (aggregate session summaries, never frames or measured values) is ${tel ? 'ON because TELEMETRY=on is set in .env' : 'off (enableTelemetry: false); set TELEMETRY=on in .env to share it'}.`,
@@ -635,12 +676,20 @@ window.addEventListener('keydown', (e) => {
     if (k === 't') app.source.talk = true;
     if (k === 's') app.source.smile = true;
   }
+  if ($('privacy').open) return; // typing in the "Your data" dialog never touches the card
+  // A focused button must not also take Enter/Space as a click while studying.
+  if (app.screen === 'study' && e.target && e.target.tagName === 'BUTTON' && (k === 'enter' || k === ' ')) { e.preventDefault(); e.target.blur(); }
   if (app.screen !== 'study' || !study.flow || study.busy) {
     if (app.screen === 'study' && k === 'escape') endStudy();
     return;
   }
   const f = study.flow;
-  if (k === ' ' || k === 'spacebar') { e.preventDefault(); const ev = f.reveal(nowS()); if (ev) { study.reveals.manual++; onFlowEvent(ev); } }
+  if (k === ' ' || k === 'spacebar') {
+    e.preventDefault();
+    const wasSpeaking = f.state === 'speaking'; // the lips had already started the answer
+    const ev = f.reveal(nowS());
+    if (ev) { if (wasSpeaking && app.mode === 'camera') f.spokenFirst = true; study.reveals.manual++; onFlowEvent(ev); }
+  }
   else if ((k === 'y' || k === 'arrowright' || k === 'enter') && f.state === 'revealed') { const ev = f.grade(true); if (ev) { study.grades.keys++; onFlowEvent(ev); } }
   else if ((k === 'n' || k === 'arrowleft' || k === 'backspace') && f.state === 'revealed') { const ev = f.grade(false); if (ev) { study.grades.keys++; onFlowEvent(ev); } }
   else if (k === 'd') $('debug').hidden = !$('debug').hidden;
@@ -671,15 +720,24 @@ async function boot() {
   if (app.config.web) $('btn-open-decks').hidden = true;
   $('btn-again').onclick = async () => {
     if (app.mode !== 'camera' || !app.lastKind) { startStudy('keys'); return; }
-    // same person, same light: reuse this session's calibration instead of redoing it
-    if (!(await startSource(app.lastKind))) { show('home'); return; }
-    if (app.calibration) app.signal.setThresholds(app.calibration.thresholds);
-    startStudy('camera');
+    const btn = $('btn-again');
+    if (btn.disabled) return;
+    btn.disabled = true; const label = btn.textContent; btn.textContent = 'Starting the camera...';
+    try {
+      // same person, same light: reuse this session's calibration instead of redoing it
+      const ok = await startSource(app.lastKind);
+      if (ok === 'stale') return;
+      if (!ok) { show('home'); return; }
+      if (app.calibration) app.signal.setThresholds(app.calibration.thresholds);
+      startStudy('camera');
+    } finally { btn.disabled = false; btn.textContent = label; }
   };
   $('btn-home').onclick = async () => { await stopSource(); $('topbar-mid').textContent = ''; renderDecks(); show('home'); };
   $('btn-privacy').onclick = () => { renderPrivacyDialog(); $('privacy').showModal(); };
   $('btn-privacy-close').onclick = () => $('privacy').close();
+  $('privacy').addEventListener('close', () => $('btn-privacy').blur());
   $('btn-delete').onclick = async () => {
+    if (!window.confirm('Delete your saved progress? Every card becomes new again. This cannot be undone.')) return;
     const ok = await host.deleteProgress();
     app.progress = {};
     renderDecks();

@@ -72,7 +72,7 @@ HAPPY threshold around 50) shaped the detector. The code here is new.
 
 ## Setup (Windows, macOS Apple Silicon, Linux x64)
 
-You need [Node.js 20+](https://nodejs.org) and a webcam.
+You need [Node.js 22.12+](https://nodejs.org) (Electron 43 requires it) and a webcam.
 
 1. **Get a Presage API key.** Register at [physiology.presagetech.com](https://physiology.presagetech.com/auth/register),
    then copy your SDK API key. (Challenge participants: *Upgrade to Premium* → *Add promotion code* → `PRESAGEDEV26` for

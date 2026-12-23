@@ -28,15 +28,17 @@ function parseDeck(text, fileId) {
   for (const raw of String(text).replace(/^\uFEFF/, '').split(/\r?\n/)) {
     const line = raw.trim();
     if (!line) continue;
+    const sep = line.includes(' | ') ? ' | ' : line.includes(' :: ') ? ' :: ' : line.includes('|') ? '|' : line.includes('::') ? '::' : null;
     if (line.startsWith('#')) {
+      // "# title: ..." and "# about: ..." are settings; other "#" lines are comments, unless
+      // they hold a card (a question can start with #, like "#include does what? | ...").
       const meta = line.slice(1).trim().match(/^(title|about)\s*:\s*(.+)$/i);
-      if (meta) deck[meta[1].toLowerCase()] = meta[2].trim();
-      continue;
+      if (meta) { deck[meta[1].toLowerCase()] = meta[2].trim(); continue; }
+      if (!sep || /^#\s/.test(line)) continue;
     }
-    const sep = line.includes(' | ') ? ' | ' : line.includes('::') ? '::' : line.includes('|') ? '|' : null;
     if (!sep) { deck.skipped++; continue; }
     const at = line.indexOf(sep);
-    const q = line.slice(0, at).trim();
+    const q = line.slice(0, at).trim().replace(/^[-*]\s+/, ''); // Markdown list marker
     const a = line.slice(at + sep.length).trim();
     if (!q || !a) { deck.skipped++; continue; }
     const id = cardId(q);
@@ -74,12 +76,21 @@ function countDue(deck, progress, now) {
   return { due, fresh, total: deck.cards.length };
 }
 
+// Due at the start of the local day, n days from now: a card graded at 9 pm is due the next
+// morning, not at 9 pm. Calendar days, so daylight-saving changes don't shift it.
+function addLocalDays(now, n) {
+  const d = new Date(now);
+  d.setHours(0, 0, 0, 0);
+  d.setDate(d.getDate() + n);
+  return d.getTime();
+}
+
 // Returns a new progress object; never mutates the input.
 function grade(progress, deckId, id, got, now) {
   const prev = cardState(progress, deckId, id);
   const box = got ? Math.min(MAX_BOX, (prev ? prev.box : 0) + 1) : 0;
   const next = { ...progress, [deckId]: { ...(progress[deckId] || {}) } };
-  next[deckId][id] = { box, due: now + INTERVAL_DAYS[box] * DAY };
+  next[deckId][id] = { box, due: box === 0 ? now : addLocalDays(now, INTERVAL_DAYS[box]) };
   return next;
 }
 
@@ -113,4 +124,4 @@ class SessionQueue {
   }
 }
 
-module.exports = { DAY, INTERVAL_DAYS, MAX_BOX, cardId, parseDeck, buildSession, countDue, grade, SessionQueue };
+module.exports = { DAY, INTERVAL_DAYS, MAX_BOX, addLocalDays, cardId, parseDeck, buildSession, countDue, grade, SessionQueue };

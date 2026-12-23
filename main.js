@@ -47,7 +47,7 @@ for (const k of ['PRESAGE_API_KEY', 'TELEMETRY', 'LITE', 'CAMERA_WIDTH', 'CAMERA
 const yes = (v) => /^(1|true|yes|on)$/i.test(String(v || '').trim());
 const apiKey = String(env.PRESAGE_API_KEY || '').trim();
 const config = {
-  apiKey: apiKey && !/^paste|your/i.test(apiKey) ? apiKey : '',
+  apiKey: apiKey && !/^(paste|your)/i.test(apiKey) ? apiKey : '',
   telemetry: yes(env.TELEMETRY),
   lite: yes(env.LITE),
   simulate: yes(env.SIMULATE),
@@ -79,7 +79,7 @@ let nativeFailed = false; // the background camera could not start, so the windo
 function toWindow(msg) { if (hostWin && !hostWin.isDestroyed()) hostWin.webContents.send('outloud:sdk', msg); }
 function ensureHost() {
   if (host) return host;
-  host = utilityProcess.fork(path.join(ROOT, 'src', 'sdk-host.js'), [], { serviceName: 'Out Loud SmartSpectra', stdio: 'inherit', env: process.env });
+  host = utilityProcess.fork(path.join(ROOT, 'src', 'sdk-host.js'), [], { serviceName: 'Out Loud SmartSpectra', stdio: 'inherit', env: { ...process.env, OUTLOUD_PARENT_PID: String(process.pid) } });
   host.on('message', (msg) => {
     if (msg && msg.kind === 'startFailed') nativeFailed = true;
     toWindow(msg);
@@ -111,12 +111,26 @@ ipcMain.handle('outloud:sdk:restart', () => { if (host) host.postMessage({ kind:
 app.on('before-quit', () => { if (host) { try { host.kill(); } catch { /* gone */ } } });
 ipcMain.handle('outloud:decks', () => listDecks());
 ipcMain.handle('outloud:progress:load', () => {
-  try { return JSON.parse(fs.readFileSync(progressFile(), 'utf8')); } catch { return {}; }
+  const file = progressFile();
+  let text;
+  try { text = fs.readFileSync(file, 'utf8'); } catch { return {}; } // no file yet
+  try {
+    const data = JSON.parse(text);
+    if (data && typeof data === 'object' && !Array.isArray(data)) return data;
+  } catch { /* fall through */ }
+  // Unreadable: keep a copy instead of overwriting it on the next grade.
+  try { fs.renameSync(file, file.replace(/\.json$/, `.unreadable-${Date.now()}.json`)); } catch { /* ignore */ }
+  console.warn('[outloud] progress.json was unreadable; a copy was kept next to it and progress starts fresh');
+  return {};
 });
 ipcMain.handle('outloud:progress:save', (_e, data) => {
-  if (!data || typeof data !== 'object') return false;
-  fs.mkdirSync(path.dirname(progressFile()), { recursive: true });
-  fs.writeFileSync(progressFile(), JSON.stringify(data));
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return false;
+  const file = progressFile();
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  // Write a temp file, then rename over the old one, so a crash mid-write cannot corrupt it.
+  const tmp = file + '.tmp';
+  fs.writeFileSync(tmp, JSON.stringify(data));
+  fs.renameSync(tmp, file);
   return true;
 });
 ipcMain.handle('outloud:progress:delete', () => {

@@ -75,7 +75,7 @@ async function start(o) {
     clearInterval(framesTimer); framesTimer = null;
     sdk = null;
     try { await s.destroy(); } catch { /* nothing to free */ }
-    post({ kind: 'startFailed', code: e && e.code, name: nameOf(S.SmartSpectraErrorCode, e && e.code), message: String((e && e.message) || e) });
+    post({ kind: 'startFailed', code: e && e.code, name: e && e.code != null ? nameOf(S.SmartSpectraErrorCode, e.code) : 'StartError', message: String((e && e.message) || e) });
   }
 }
 
@@ -84,6 +84,21 @@ async function restart() {
   if (!sdk || stopping) return;
   try { sdk.reset(); sdk.start(); post({ kind: 'restarted' }); }
   catch (e) { post({ kind: 'startFailed', code: e && e.code, name: 'RestartFailed', message: String((e && e.message) || e) }); }
+}
+
+// If the app's main process dies without saying goodbye (a crash, or being killed), this
+// process would otherwise keep running with the webcam on. Check every 2 s and exit if it
+// is gone.
+const parentPid = Number(process.env.OUTLOUD_PARENT_PID) || 0;
+if (parentPid) {
+  setInterval(() => {
+    try { process.kill(parentPid, 0); } catch (err) {
+      if (err && err.code === 'EPERM') return; // alive, just not ours to signal
+      const s = sdk; sdk = null;
+      try { if (s) s.destroy(); } catch { /* exiting anyway */ }
+      process.exit(0);
+    }
+  }, 2000).unref();
 }
 
 port.on('message', (e) => {

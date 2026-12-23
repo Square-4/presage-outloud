@@ -51,6 +51,7 @@ class LiveSource extends Emitter {
   }
 
   async start() {
+    this.stopping = false;
     const { SmartSpectraSDK, ProcessingStatus, ValidationCode, SmartSpectraErrorCode, decodeMetrics } = loadSdk();
     this.version = SmartSpectraSDK.version;
     // We open the camera ourselves: video only (the microphone is never requested) and at
@@ -59,11 +60,16 @@ class LiveSource extends Emitter {
       audio: false,
       video: { width: { ideal: this.opts.width }, height: { ideal: this.opts.height }, frameRate: { ideal: 30 } },
     });
+    if (this.stopping) { // cancelled while the camera permission / device was opening
+      for (const t of this.stream.getTracks()) t.stop();
+      this.stream = null;
+      throw Object.assign(new Error('Stopped while starting'), { name: 'Stopped' });
+    }
     this.emit('stream', this.stream);
     const track = this.stream.getVideoTracks()[0];
     const set = track && track.getSettings ? track.getSettings() : {};
     this.camera = { width: set.width, height: set.height, fps: set.frameRate };
-    this.sent = 0; this.dropped = 0; this.retries = 0; this.stopping = false; this.lastErrorCode = null;
+    this.sent = 0; this.dropped = 0; this.retries = 0; this.lastErrorCode = null; this.runningSince = 0;
 
     const sdk = new SmartSpectraSDK({
       apiKey: this.opts.apiKey,
@@ -76,7 +82,9 @@ class LiveSource extends Emitter {
       this.emit('status', nameOf(ProcessingStatus, s).toLowerCase());
       // Running again after a reconnect: forget the old error, so a later stop is judged
       // on its own reason, not on the NetworkError from before.
-      if (s === ProcessingStatus.kRunning) this.lastErrorCode = null;
+      if (s === ProcessingStatus.kRunning) { this.lastErrorCode = null; this.runningSince = Date.now(); }
+      // After half a minute of steady running, a later drop gets its own two reconnects.
+      if (s === ProcessingStatus.kError && this.runningSince && Date.now() - this.runningSince > 30000) this.retries = 0;
       // A network hiccup (the SDK re-checks usage credits during a session) puts the SDK in
       // kError. Restart it, at most twice. Every other error waits for the user: Presage asks
       // hosts not to restart automatically after SustainedLowFrameRate, for example.
@@ -235,7 +243,8 @@ class NativeSource extends Emitter {
       }
       case 'status':
         this.emit('status', m.status);
-        if (m.status === 'running') { this.lastErrorCode = null; this.lastErrorName = null; }
+        if (m.status === 'running') { this.lastErrorCode = null; this.lastErrorName = null; this.runningSince = Date.now(); }
+        if (m.error && this.runningSince && Date.now() - this.runningSince > 30000) this.retries = 0;
         if (m.error && !this.stopping && !this.pending) {
           // The 'error' message naming the reason can arrive just after this status, so
           // decide a moment later. Same policy as the window-side path: restart only after
@@ -274,7 +283,8 @@ class NativeSource extends Emitter {
         this.sent = m.sent; this.dropped = m.dropped;
         break;
       case 'hostExit':
-        if (!this.stopping) this.emit('fatal', 'HostExited');
+        if (this.pending) { const p = this.pending; this.pending = null; p.reject(Object.assign(new Error('The SDK process exited'), { sdkName: 'HostExited' })); }
+        else if (!this.stopping) this.emit('fatal', 'HostExited');
         break;
       default: break;
     }
