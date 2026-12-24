@@ -103,6 +103,7 @@ class SignalState {
     this.latestT = null;        // newest SDK timestamp seen (seconds)
     this.face = false;          // a usable landmark set arrived recently
     this.lastFaceT = -Infinity;
+    this.stuckKey = null; this.stuckSince = null; // the tracker repeating one set of points
     this.counts = { landmarks: 0, talking: 0, expressions: 0, packets: 0 };
   }
 
@@ -122,8 +123,12 @@ class SignalState {
       this._advance(t);
       if (!f) { this.face = false; continue; }
       this.counts.landmarks++;
-      this.face = true;
-      this.lastFaceT = t;
+      // A live face never gives exactly the same numbers twice for long (webcam noise alone moves
+      // them). The SDK can get stuck repeating its last points: that is not a face being seen.
+      const key = `${f.mouth}|${f.width}`;
+      if (key !== this.stuckKey) { this.stuckKey = key; this.stuckSince = t; }
+      this.face = !this.stuck(t);
+      if (this.face) this.lastFaceT = t;
       const last = this.samples[this.samples.length - 1];
       const dt = last ? t - last.t : Infinity;
       const keep = dt > 0 && dt < 1 ? Math.exp(-dt / this.opts.lipSmoothS) : 0;
@@ -156,6 +161,8 @@ class SignalState {
     if (used) this._recompute();
     return used;
   }
+
+  stuck(t = this.latestT) { return this.stuckSince != null && t != null && t - this.stuckSince > 1; }
 
   _advance(t) { if (this.latestT == null || t > this.latestT) this.latestT = t; }
 

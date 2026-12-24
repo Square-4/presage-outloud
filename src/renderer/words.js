@@ -11,6 +11,7 @@ const WORDS = Object.freeze({
   marginMs: 250,        // sound and picture never line up exactly
   waitLipsMs: 4000,     // camera readings can arrive late on a busy laptop
   keepLipsMs: 20000,
+  soundOnly: false,     // the camera can't read these lips: go by the words alone (the screen says so)
 });
 
 class WordCheck {
@@ -43,6 +44,7 @@ class WordCheck {
   tick(now) {
     const p = this.pending;
     if (!p) return null;
+    if (this.o.soundOnly) { this.pending = null; return { type: 'right', text: p.text, conf: p.conf, share: null }; }
     const newest = this.lips.length ? this.lips[this.lips.length - 1].t : -Infinity;
     if (newest < p.end && now - p.at < this.o.waitLipsMs) return null;
     this.pending = null;

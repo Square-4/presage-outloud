@@ -19,7 +19,7 @@ function packet(t0, n, gapFn, extra = {}) {
   if (extra.talking != null) face.talking = [{ detected: extra.talking, timestamp: us(t0 + n / 30) }];
   return { face };
 }
-const quietGap = () => 0.01;
+const quietGap = (t) => 0.01 + 0.0004 * Math.sin(t * 40); // a real face is never perfectly still
 const speechGap = (t) => 0.02 + 0.12 * Math.abs(Math.sin(t * Math.PI * 4));
 
 test('mouth features are scale free', () => {
@@ -260,4 +260,14 @@ test('calibration knows whether the counting showed lip movement, and can keep o
   c.keepFrom('speak', 5);
   assert.equal(c.data.speak.length, 60);
   assert.equal(c.sawLips(0.4), true);
+});
+
+test('a tracker stuck on one set of points is not a face; it recovers when the points move', () => {
+  const s = new SignalState();
+  for (let i = 0; i < 10; i++) s.ingest(packet(i / 3, 10, quietGap));
+  assert.equal(s.face, true);
+  for (let i = 10; i < 20; i++) s.ingest(packet(i / 3, 10, () => 0.0097));
+  assert.equal(s.face, false); assert.equal(s.stuck(), true);
+  s.ingest(packet(20 / 3, 10, quietGap));
+  assert.equal(s.face, true); assert.equal(s.stuck(), false);
 });

@@ -152,9 +152,11 @@ The face model is heavy: on the 2-core laptop this was built on it takes about 7
 cards go by the time the camera saw something, not when the reading arrived. If tracking falls behind or loses your
 face, the card says so, and `Space` always shows the answer. If calibration can't read you, you can carry on with
 standard settings. Before calibrating, Out Loud asks you to open your mouth wide and waits until the camera has really
-seen it: a blurred, dim picture can flatten the lips while the SDK still reports a good face, with no warning. The
-counting step also waits (up to 18 s) until it has seen your lips move. What helps most: a clean lens, light on your
-face, the charger in and the browser closed.
+seen it: a blurred picture, or a face seen at a steep angle, can flatten the lips while the SDK still reports a good face, with no
+warning. If that happens it says how to sit, and Speak mode offers *Continue by sound only*. If the SDK gets stuck
+repeating one set of face points, Out Loud notices and restarts it. The
+counting step also waits (up to 18 s) until it has seen your lips move. What helps: a clean lens, the camera at eye height, facing you
+straight from about an arm's length, light on your face, the charger in and the browser closed.
 
 ### Practice log
 

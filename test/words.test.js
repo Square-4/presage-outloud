@@ -90,3 +90,9 @@ test('Speak mode: after Space, a smile cannot vouch for unheard words; Y still c
   assert.deepEqual(run(f, 1, 8, sig(false, { smiling: true, happy: 90 })), []);
   assert.equal(f.grade(true), 'got');
 });
+
+test('sound only: the words are enough, and only when chosen', () => {
+  const w = check(-1, -1); w.o.soundOnly = true; w.heard(phrase('a', 0.6), NOW);
+  assert.equal(w.tick(NOW).type, 'right');
+  assert.equal(new WordCheck().o.soundOnly, false);
+});

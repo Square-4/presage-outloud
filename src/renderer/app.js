@@ -36,6 +36,7 @@ const app = { startGen: 0, stopping: null,
   insightPackets: 0,
   mode: 'keys',            // 'camera' | 'keys'
   smileOff: false,
+  soundOnly: false,        // Speak mode without lips, when the camera can't read them
   answerMode: 'silent',    // 'speak' (camera and microphone) | 'silent' (camera only); chosen on the home screen
   words: new WordCheck(),
   mic: 'off',              // 'off' | 'starting' | 'on' | 'failed'
@@ -133,13 +134,25 @@ function setSourceChip() {
   c.textContent = 'Camera on · SmartSpectra live'; c.className = 'chip live';
 }
 
-// For tuning only: eye distance in pixels (how big the face is) and nose-to-chin length in eye
-// distances (does the jaw move even when the lips look still?).
+// Eye distance in pixels (how big the face is), nose-to-chin and eyes-to-nose length in eye
+// distances (the angle the camera sees), head roll.
 function faceSize(face) {
   const l = (face.landmarks || []).at(-1), v = l && l.value;
   if (!v || !v[33] || !v[263] || !v[1] || !v[152]) return {};
   const eye = Math.hypot(v[263].x - v[33].x, v[263].y - v[33].y);
-  return { eye: Math.round(eye), jaw: +(Math.hypot(v[152].x - v[1].x, v[152].y - v[1].y) / eye).toFixed(3) };
+  return { eye: Math.round(eye), jaw: +(Math.hypot(v[152].x - v[1].x, v[152].y - v[1].y) / eye).toFixed(3),
+    nose: +(((v[1].y - (v[33].y + v[263].y) / 2)) / eye).toFixed(3), roll: +((v[263].y - v[33].y) / eye).toFixed(3), stable: l.stable ? 1 : 0 };
+}
+
+// A face seen at a steep angle looks squashed: the nose-to-chin length shrinks and the lips merge
+// into one line, so an open mouth reads as closed. Close to a laptop the angle is steepest.
+// Used only as advice when the lips can't be read.
+function postureTip(face) {
+  const s = faceSize(face || {});
+  if (!s.eye) return null;
+  if (s.eye > 0.16 * ((app.config && app.config.width) || 640)) return 'Sit further back, about an arm\'s length from the screen.';
+  if (s.jaw < 0.745) return 'Lift your chin a little and look straight at the camera, not down at the keyboard.';
+  return null;
 }
 
 // Practice log only: lip gap, activity and flags per packet, numbers only.
@@ -168,6 +181,24 @@ function trackWeakness(t) {
   const why = !app.signal.counts.landmarks ? 'The camera is starting' : gone ? "I can't see your lips" : late ? `Tracking is ${app.lag.toFixed(0)} s behind` : 'Tracking is weak';
   if (!app.weak) dlog({ ev: 'weak', why, lag: +app.lag.toFixed(2), lmPerS: app.lmPerS });
   app.weak = why;
+}
+
+// The SDK can keep repeating one set of face points while the camera runs on. Restart it, at
+// most three times per run of the app; calibration thresholds and the card survive.
+async function watchStuck(t) {
+  if (!app.source || app.source.kind !== 'live' || app.restartingStuck) return;
+  const s = app.signal;
+  if (!(fresh() && s.stuck() && s.latestT - s.stuckSince > 5) || (app.stuckRestarts || 0) >= 3) return;
+  app.stuckRestarts = (app.stuckRestarts || 0) + 1; app.restartingStuck = true;
+  dlog({ ev: 'stuck-restart', n: app.stuckRestarts, screen: app.screen });
+  const text = 'The face tracker got stuck. Restarting it, a few seconds...';
+  try {
+    if (calib.active) { await beginCalibration('live'); return; }
+    if (app.screen !== 'study') return;
+    banner(text, 'info');
+    const ok = await startSource('live');
+    if (ok === true) { if (app.calibration) app.signal.setThresholds(app.calibration.thresholds); if (study.flow) study.flow.o.needWords = speakMode(); if (!$('banner').hidden && $('banner').textContent === text) banner(null); }
+  } finally { app.restartingStuck = false; }
 }
 
 function fresh() { return nowS() - app.lastMetricsWall < 1.0; }
@@ -242,6 +273,7 @@ async function startSource(kind, forceBrowser = false) {
       if (app.config.practiceLog) logTrace(m);
       app.lastMetricsWall = nowS();
       const seen = captureTime(app.signal.latestT);
+      if (m.face && m.face.landmarks && m.face.landmarks.length) app.posture = postureTip(m.face);
       const lips = app.signal.snapshot();
       app.words.sawLips(Date.now() - app.lag * 1000, lips.byLips || lips.talking);
       if (calib.active) calib.sample(seen);
@@ -527,9 +559,22 @@ function mouthCheckTick(t) {
     startPhase(0, t);
   } else if (t - calib.checkSince > 10) {
     if (!calib.checkHelp) { calib.checkHelp = true; dlog({ ev: 'mouth-check', ok: false, max: +calib.mouthMax.toFixed(3) }); }
-    say("I see your face, but your mouth still looks closed to me. Wipe the camera lens with a soft cloth, put a lamp in front of you, come closer, then open your mouth wide.");
+    say(`I see your face, but your mouth still looks closed to me. Wipe the camera lens, put light on your face, and face the camera straight. ${app.posture ? app.posture + ' ' : ''}Then open your mouth wide.`);
+    if (speakMode()) calibButton('Continue by sound only', () => { dlog({ ev: 'mouth-check', soundOnly: true }); startSoundOnly(); });
     calibButton('Skip this check', () => { dlog({ ev: 'mouth-check', skipped: true }); for (const b of [...$('calib-actions').children]) if (b.textContent === 'Skip this check') b.remove(); if (calib.phase === CHECK) startPhase(0, nowS()); });
-  } else say('First, open your mouth wide, like "aah". No hurry: I move on when I see it. The mouth in the picture should open too.');
+  } else if (t - calib.checkSince > 4 && app.posture) say(`${app.posture} Then open your mouth wide, like "aah".`);
+  else say('First, open your mouth wide, like "aah". No hurry: I move on when I see it. The mouth in the picture should open too.');
+}
+
+// The microphone still checks the words; the camera still reads the smile.
+function startSoundOnly() {
+  if (!calib.active) return;
+  calib.active = false;
+  app.soundOnly = true; app.words.o.soundOnly = true;
+  app.calibration = { thresholds: { ...STANDARD }, standard: true };
+  app.smileOff = !!app.config.lite;
+  app.signal.setThresholds(app.calibration.thresholds);
+  startStudy('camera');
 }
 
 function renderPhases() {
@@ -552,7 +597,7 @@ async function beginCalibration(kind, forceBrowser = false) {
   $('calib-say').textContent = 'Starting the camera and connecting to Presage. The first start loads the face models and can take 20 seconds on slow internet...';
   // Calibration only starts listening once the new source is running: while the old one shuts
   // down, its last packets would otherwise start the calibration clock with no face to measure.
-  calib.active = false; resetCalibration();
+  calib.active = false; resetCalibration(); app.soundOnly = false; app.words.o.soundOnly = false;
   renderPhases();
   const ok = await startSource(kind, forceBrowser);
   if (ok === 'stale') return;
@@ -633,7 +678,7 @@ function finishCalibration() {
       : r.problems.includes('face')
       ? (slow ? `${+app.fpsIn < 1 ? 'Almost no camera frames' : `Only about ${Math.round(+app.fpsIn)} camera frames a second`} reached SmartSpectra, so it kept losing your face. Close other apps and plug in the charger, then try again.`
         : 'I lost your face during calibration. Check the light and distance, then try again.')
-      : "I couldn't see your lips move clearly while you counted. I only watch, so sound doesn't help: sit a little closer, light on your face, and open your mouth as you count.";
+      : "I couldn't see your lips move clearly while you counted. Only movement counts in this step: face the camera straight, at eye height and about an arm's length away, light on your face, and open your mouth as you count.";
     // The face was visible: don't trap anyone in a retry loop. Standard settings work for most faces.
     if (!r.problems.includes('face')) {
       $('calib-say').textContent += ' Or carry on with standard settings.';
@@ -724,7 +769,7 @@ function renderDots() {
   q.queue.forEach((_, k) => { const i = document.createElement('i'); if (k === 0) i.className = 'cur'; dots.appendChild(i); });
 }
 
-const fogText = () => (app.mode !== 'camera' ? 'Answer out loud, then press Space' : speakMode() ? "Say it: I'm listening and watching your lips" : "Say or mouth it: I'm watching your lips");
+const fogText = () => (app.mode !== 'camera' ? 'Answer out loud, then press Space' : speakMode() ? (app.soundOnly ? "Say it: I'm listening" : "Say it: I'm listening and watching your lips") : "Say or mouth it: I'm watching your lips");
 function showCard() {
   if (!study.flow || study.ended) return;
   const card = study.queue.current;
@@ -758,11 +803,11 @@ function setPrompt() {
     p.innerHTML = app.mode === 'camera'
       ? (app.weak ? `<b>${app.weak}.</b> Press <kbd>Space</kbd> to show the answer.`
         : long ? 'Take your time. Move your lips clearly when you answer, or press <kbd>Space</kbd> to show it.'
-          : speakMode() ? '<b>Say the answer.</b> The card opens when I hear it from your lips. <kbd>Space</kbd> shows it any time.'
+          : speakMode() ? (app.soundOnly ? '<b>Say the answer.</b> Going by sound only: I can\'t read your lips here. <kbd>Space</kbd> shows it any time.' : '<b>Say the answer.</b> The card opens when I hear it from your lips. <kbd>Space</kbd> shows it any time.')
             : '<b>Move your lips</b> as you answer. I watch, I can\'t hear. <kbd>Space</kbd> shows the answer any time.')
       : 'Say your answer, then press <kbd>Space</kbd>.';
   } else if (f.state === 'speaking') p.innerHTML = app.weak ? `<b>${app.weak}.</b> Press <kbd>Space</kbd> to show the answer.` : f.o.needWords ? 'I can see you talking. <b>Listening for the answer...</b>' : 'I can see you answering... <b>stop when you are done</b>.';
-  else if (f.state === 'revealed' && f.o.needWords) p.innerHTML = f.heard ? `I heard the right answer, and your lips said it. <b>${app.smileOff ? 'Well done!' : 'Smile!'}</b>`
+  else if (f.state === 'revealed' && f.o.needWords) p.innerHTML = f.heard ? `I heard the right answer${app.soundOnly ? '' : ', and your lips said it'}. <b>${app.smileOff ? 'Well done!' : 'Smile!'}</b>`
     : 'I didn\'t hear the answer, so a smile won\'t count. <kbd>Y</kbd> if you did say it.';
   else if (f.state === 'revealed') p.innerHTML = f.spokenFirst ? 'You answered first. I can\'t check your words: were you right?' : 'Revealed. Were you right?';
   else p.textContent = '';
@@ -908,7 +953,7 @@ async function endStudy() {
     p.textContent = `How the camera did: ${rv.auto} of ${rv.auto + rv.manual} answers opened by themselves when you stopped talking` +
       ` (${rv.manual} needed Space). While you answered, lip movement saw you speaking ${pct(sp.lips, sp.frames)} of the time` +
       ` and the SDK's talking flag ${pct(sp.flag, sp.frames)}. Grades: ${gr.smile} by smile, ${gr.timeout} by timeout, ${gr.keys} by key${gr.changed ? `, ${gr.changed} changed by you` : ''}.`;
-    if (s.cards && study.flowNeededWords) p.textContent += ` Right answers heard from your lips: ${study.words.right || 0}. Talking without the right answer: ${study.words.unheard || 0}.` +
+    if (s.cards && study.flowNeededWords) p.textContent += `${app.soundOnly ? ' Sound only: lips were not checked.' : ''} Right answers heard${app.soundOnly ? '' : ' from your lips'}: ${study.words.right || 0}. Talking without the right answer: ${study.words.unheard || 0}.` +
       (study.words.notyou ? ` Refused because your lips weren't moving: ${study.words.notyou}.` : '');
     list.appendChild(p);
   }
@@ -1040,6 +1085,7 @@ function logicTick() {
     const n = app.signal.counts.landmarks;
     if (!app.lmPrev || t - app.lmPrev.t > 3) { if (app.lmPrev) app.lmPerS = +((n - app.lmPrev.n) / (t - app.lmPrev.t)).toFixed(1); app.lmPrev = { t, n }; }
     trackWeakness(t);
+    watchStuck(t);
   }
   if (app.screen === 'calib') calibTick();
   if (app.screen === 'study' && !$('privacy').open) studyTick(t);
