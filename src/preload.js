@@ -19,8 +19,13 @@ contextBridge.exposeInMainWorld('outloudHost', {
   sdkStart: (opts) => ipcRenderer.invoke('outloud:sdk:start', opts),
   sdkStop: () => ipcRenderer.invoke('outloud:sdk:stop'),
   sdkRestart: () => ipcRenderer.invoke('outloud:sdk:restart'),
-  // Speak mode: the word check. Only recognized phrases, a sound level and errors come back.
-  wordsStart: (answers) => ipcRenderer.invoke('outloud:words:start', answers),
+  // Speak mode: the microphone's sound goes to the word check; phrases, a level and errors come back.
+  wordsStart: (vocabulary) => ipcRenderer.invoke('outloud:words:start', vocabulary),
+  wordsLoad: () => ipcRenderer.invoke('outloud:words:load'),
+  wordsCard: (id) => ipcRenderer.send('outloud:words:card', id),
+  wordsAudio: (pcm, end) => ipcRenderer.send('outloud:words:audio', pcm, end),
+  speechDownload: () => ipcRenderer.invoke('outloud:speech:download'),
+  onSpeechProgress: (fn) => ipcRenderer.on('outloud:speech:progress', (_e, v) => fn(v)),
   wordsStop: () => ipcRenderer.invoke('outloud:words:stop'),
   onWords: (fn) => ipcRenderer.on('outloud:words', (_e, msg) => fn(msg)),
   browserKey: () => ipcRenderer.invoke('outloud:browserKey'),

@@ -21,11 +21,13 @@ test('spoken forms: brackets, abbreviations, details, lists, numbers', () => {
 });
 
 test('vocabulary: nearby numbers compete, never the answer itself', () => {
-  assert.ok(nearbyNumbers('206').includes('two hundred and twelve'));
-  assert.ok(nearbyNumbers('206').includes('two hundred and seven'));
-  assert.ok(nearbyNumbers('120/80 mm Hg').includes('one hundred and forty over ninety'));
+  assert.equal(nearbyNumbers('206').right, '206');
+  assert.ok(nearbyNumbers('206').others.includes('207') && !nearbyNumbers('206').others.includes('206'));
+  assert.equal(nearbyNumbers('120/80 mm Hg').right, '120 over 80');
+  assert.ok(nearbyNumbers('120/80 mm Hg').others.includes('130 over 80'));
+  assert.equal(nearbyNumbers('The liver'), null);
   const v = vocabulary([{ id: 'a', a: '206' }, { id: 'b', a: 'Water' }]);
-  assert.ok(!v['*'].some((s) => ['water', 'two hundred and six'].includes(s.toLowerCase())));
+  assert.deepEqual(v.answers.b, ['Water']); assert.deepEqual(Object.keys(v.near), ['a']);
 });
 
 const T0 = 1e12;
@@ -43,11 +45,11 @@ test('the right words count only from your own lips', () => {
   assert.equal(w.tick(NOW), null, 'decided once');
 });
 
-test('other answers, rivals and faint matches do not open the card', () => {
+test('other answers, other words and late results do not open the card', () => {
   const w = check(1900, 2900);
   assert.equal(w.heard(phrase('b', 0.7), NOW).type, 'other');
   assert.equal(w.heard(phrase('*', 0.9), NOW).type, 'unclear');
-  assert.equal(w.heard(phrase('a', 0.1), NOW).type, 'unclear');
+  assert.equal(w.heard({ ...phrase('a', 0.9), for: 'b' }, NOW), null, 'checked against a card that is gone');
   assert.equal(w.tick(NOW), null);
 });
 

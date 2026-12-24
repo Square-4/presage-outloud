@@ -1,5 +1,5 @@
 // npm run practice: the normal app with the practice log switched on (see PRACTICE_LOG in
-// .env.example). Each run gets its own numbers-only file in logs/; older ones are kept.
+// .env.example). Each run gets its own file in logs/; older ones are kept.
 import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';

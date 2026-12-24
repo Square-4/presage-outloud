@@ -6,6 +6,7 @@ const { SignalState, Calibration, CardFlow, PHASES, LEAD_S, MOUTH_OPEN, DEFAULTS
 const { parseDeck, buildSession, countDue, grade, SessionQueue } = require('./deck');
 const { LiveSource, NativeSource, SimSource } = require('./signals');
 const { WordCheck } = require('./words');
+const { openMic } = require('./mic');
 const { vocabulary, spokenForms } = require('./answers');
 
 const $ = (id) => document.getElementById(id);
@@ -355,7 +356,9 @@ async function startSource(kind, forceBrowser = false) {
 function cancelStarts() { app.startGen++; }
 
 // ---- Speak mode: the microphone ----------------------------------------------------------
-// The word check runs in its own process (src/listen.ps1) and only while the camera is on.
+// The word check runs in its own process (src/speech-host.js); the microphone is open only while the
+// camera is on.
+let mic = null, micGen = 0;
 async function startWords(simulated) {
   stopWords();
   if (app.answerMode !== 'speak') return;
@@ -363,18 +366,33 @@ async function startWords(simulated) {
   app.micLevel = 0; app.micPeak = 0; app.heardText = '';
   if (simulated) app.mic = 'sim';
   else {
+    const gen = ++micGen;
     app.mic = 'starting';
     const ok = host.wordsStart ? await host.wordsStart(vocabulary(deck.cards)) : false;
-    if (!ok) micFailed('NoRecognizer');
+    if (gen !== micGen) return;
+    if (ok && app.words.card) host.wordsCard(app.words.card); // restarted in the middle of a card
+    if (!ok) micFailed('NoModel');
+    else if (!app.config.testAudio) {
+      try {
+        const m = await openMic((pcm, end) => host.wordsAudio(pcm, end), () => micFailed('NoMicrophone'));
+        if (gen !== micGen) { m.stop(); return; } // switched off while it was opening
+        mic = m; dlog({ ev: 'mic-open', label: m.label });
+      } catch (e) { if (gen === micGen) { dlog({ ev: 'mic-error', name: e && e.name, message: String(e && e.message) }); micFailed('NoMicrophone'); } }
+    }
   }
   setMicChip();
 }
 
+function closeMic() { micGen++; if (mic) { mic.stop(); mic = null; } }
+
 function stopWords() {
+  closeMic();
   if ((app.mic === 'on' || app.mic === 'starting') && host.wordsStop) host.wordsStop();
   app.mic = 'off'; app.micLevel = 0;
   setMicChip();
 }
+
+function setWordCard(id) { app.words.setCard(id, Date.now()); if (host.wordsCard) host.wordsCard(id); }
 
 const speakMode = () => app.mic === 'on' || app.mic === 'starting' || app.mic === 'sim';
 
@@ -382,10 +400,11 @@ const speakMode = () => app.mic === 'on' || app.mic === 'starting' || app.mic ==
 async function toggleSpeak() {
   const f = study.flow;
   if (!f || app.mode !== 'camera' || !app.source || !app.config.speech) return;
+  if (!speakMode() && !speechReady()) { note('Speak mode needs its speech model first: finish the round and choose Speak on the start screen.', 5); return; }
   if (speakMode()) { stopWords(); app.answerMode = 'silent'; } else { app.answerMode = 'speak'; await startWords(app.source.kind === 'simulated'); }
   if (study.flow !== f) return;
   f.o.needWords = speakMode();
-  app.words.setCard(study.queue.current && study.queue.current.id, Date.now());
+  setWordCard(study.queue.current && study.queue.current.id);
   renderModes(); renderPrivacyMini();
   if (f.state === 'ask' || f.state === 'speaking') { $('fog-label').textContent = fogText(); note(speakMode() ? '<b>Speak mode.</b> Say the answer: I listen and watch your lips.' : '<b>Silent mode.</b> The microphone is off. Mouth the answer.', 4); }
   else if (f.state === 'revealed') { renderGrade(); setPrompt(); }
@@ -393,11 +412,12 @@ async function toggleSpeak() {
 
 function micFailed(name) {
   dlog({ ev: 'mic-failed', name });
+  closeMic(); if (host.wordsStop) host.wordsStop();
   app.mic = 'failed'; app.micLevel = 0;
   setMicChip(); renderPrivacyMini();
   if (study.flow) study.flow.o.needWords = false; // nobody gets stuck: this round goes on by lips alone
   study.promptKey = null;
-  if (app.source) banner((name === 'NoMicrophone' ? 'No microphone could be opened.' : name === 'NoRecognizer' ? 'Windows has no English speech recognizer here.' : 'The word check stopped.')
+  if (app.source) banner((name === 'NoMicrophone' ? 'No microphone could be opened.' : name === 'NoModel' ? 'The speech model could not be loaded.' : 'The word check stopped.')
     + ' Out Loud goes on in Silent mode: it watches your lips, and you judge your answer.', 'info');
 }
 
@@ -408,6 +428,8 @@ function onWords(msg) {
   if (app.micPeak >= 8 && $('calib-say').textContent.endsWith(DEAF)) $('calib-say').textContent = $('calib-say').textContent.slice(0, -DEAF.length);
   if (msg.k === 'sound') return;
   dlog({ ev: 'words', ...msg });
+  if (speechLoaded && (msg.k === 'ready' || msg.k === 'error')) speechLoaded();
+  if (msg.k === 'error') speechLoad = null; // try again next time
   if (msg.k === 'listening' && app.mic === 'starting') { app.mic = 'on'; setMicChip(); }
   if (msg.k === 'error' && (app.mic === 'on' || app.mic === 'starting')) micFailed(msg.name);
   if ((msg.k === 'heard' || msg.k === 'unclear') && speakMode() && app.screen === 'study' && study.flow) wordResult(app.words.heard(msg, Date.now()));
@@ -430,7 +452,10 @@ function wordResult(r) {
   } else if (r.type === 'other') {
     app.heardText = r.text;
     if (hidden) note('I heard <b></b>. Not this one: try again, or press <kbd>Space</kbd>.', 5, r.text);
-  } else app.heardText = 'not the answer';
+  } else {
+    app.heardText = r.text ? `\u201c${r.text.slice(0, 40)}\u201d` : 'not the answer';
+    if (hidden && r.text) note('I heard \u201c<b></b>\u201d. That isn\'t it: say just the answer, clearly.', 4, r.text.slice(0, 60));
+  }
 }
 
 // A message that stays on screen for a few seconds before the usual prompt returns.
@@ -484,6 +509,28 @@ function renderDecks() {
   }
 }
 
+// Load the speech model while the start screen is up (no microphone involved), so that it is not
+// competing with the face model for the processor later.
+let speechLoad = null, speechLoaded = null;
+function loadSpeech() {
+  if (speechLoad || app.config.web || !app.config.speechReady || app.answerMode !== 'speak' || !host.wordsLoad) return speechLoad;
+  speechLoad = new Promise((done) => { speechLoaded = done; setTimeout(done, 20000); });
+  host.wordsLoad();
+  return speechLoad;
+}
+
+const speechReady = () => !!app.config.web || !!app.config.speechReady;
+
+// Speak mode's model is fetched once, when this button is pressed, and never otherwise.
+async function downloadSpeech() {
+  const b = $('btn-camera');
+  app.downloading = true; b.disabled = true; b.textContent = 'Downloading... 0%'; banner(null);
+  const r = await host.speechDownload();
+  app.downloading = false; b.disabled = false; app.config.speechReady = r.ok;
+  if (!r.ok) banner(`The speech model could not be downloaded (${r.message}). Check the internet and try again, or choose Silent.`);
+  renderModes(); renderConsent();
+}
+
 function renderModes() {
   const speak = app.answerMode === 'speak', web = !!app.config.web;
   for (const m of ['speak', 'silent']) {
@@ -492,15 +539,16 @@ function renderModes() {
   }
   $('mode-speak').classList.toggle('unavailable', !app.config.speech);
   $('mode-speak').querySelector('input').disabled = !app.config.speech;
-  $('btn-camera').textContent = speak ? 'Turn on camera and microphone' : 'Turn on camera and calibrate';
+  if (!app.downloading) $('btn-camera').textContent = speak ? (speechReady() ? 'Turn on camera and microphone' : `Download the speech model (${app.config.speechMB} MB, once)`) : 'Turn on camera and calibrate';
   $('consent-mic').innerHTML = web ? '<b>Microphone:</b> this browser preview never opens it.'
-    : speak ? '<b>Microphone, because you chose Speak.</b> Windows\' own offline speech recognizer compares what it hears with the answers in this deck, on this computer. Sound is never recorded, saved or sent. Choose Silent to keep the microphone off.'
-      : `<b>The microphone stays off</b> in Silent mode. Speaking is read from your lips.${app.config.speech ? '' : ' (Speak mode needs Windows.)'}`;
+    : speak ? '<b>Microphone, because you chose Speak.</b> A small speech model on this computer checks what it hears against the card\'s answer. Sound is never recorded, saved or sent. Choose Silent to keep the microphone off.'
+      : `<b>The microphone stays off</b> in Silent mode. Speaking is read from your lips.`;
   $('calib-mode').innerHTML = speak ? '<b>I watch your lips and listen for the answer.</b> Both have to agree, so move your mouth clearly and speak up.'
     : "<b>I watch your lips. I don't listen.</b> The microphone is off, so what counts is moving your mouth clearly.";
 }
 
 function renderConsent() {
+  loadSpeech();
   const cfg = app.config;
   $('consent-telemetry').textContent = cfg.telemetry ? 'ON (you set TELEMETRY=on)' : 'off';
   const cam = $('btn-camera'), sim = $('btn-sim'), note = $('consent-note');
@@ -597,8 +645,10 @@ async function beginCalibration(kind, forceBrowser = false) {
   $('calib-say').textContent = 'Starting the camera and connecting to Presage. The first start loads the face models and can take 20 seconds on slow internet...';
   // Calibration only starts listening once the new source is running: while the old one shuts
   // down, its last packets would otherwise start the calibration clock with no face to measure.
+  setWordCard(null);
   calib.active = false; resetCalibration(); app.soundOnly = false; app.words.o.soundOnly = false;
   renderPhases();
+  if (kind !== 'sim' && app.answerMode === 'speak' && loadSpeech()) { await speechLoad; if (app.screen !== 'calib') return; }
   const ok = await startSource(kind, forceBrowser);
   if (ok === 'stale') return;
   if (!ok) { show('home'); return; }
@@ -782,7 +832,7 @@ function showCard() {
   $('grade').hidden = true;
   $('stamp').textContent = '';
   study.flow.begin(nowS());
-  app.words.setCard(card.id, Date.now());
+  setWordCard(card.id);
   study.busy = false;
   study.cardStart = nowS(); study.promptKey = null; study.note = null;
   renderDots();
@@ -1044,14 +1094,14 @@ function renderPrivacyMini() {
 function renderPrivacyDialog() {
   const tel = app.config.telemetry;
   const items = [
-    '<b>Camera.</b> Turns on only after you press "Turn on camera" and off when you finish the round, go back, or close the app. The window itself can never open the microphone.',
-    `<b>Microphone.</b> ${app.config.speech ? 'Off, unless you choose Speak. Then Windows\' built-in offline speech recognizer listens in a separate process while the camera is on, and compares the sound with the answers in your deck. Out Loud gets the matched phrase and a sound level, never the audio. Nothing is recorded, saved or sent, and Windows is told not to learn from your voice.' : 'Never used here: Speak mode needs Windows.'}`,
+    '<b>Camera.</b> Turns on only after you press "Turn on camera" and off when you finish the round, go back, or close the app. The microphone is separate: see below.',
+    `<b>Microphone.</b> Off, unless you choose Speak; every other request for it is refused. While the camera is on, a small speech model (Moonshine) in a background process on this computer checks each phrase against the card\'s answer. The sound stays in memory for a few seconds and is then forgotten: nothing is recorded, saved or sent.`,
     (nativeAllowed()
       ? '<b>On-device analysis.</b> The Presage SmartSpectra SDK runs in a background process on this computer and opens the webcam itself, so frames go from the camera straight into the SDK and this window never receives video. The preview shows the face points the SDK found, not your picture.'
       : '<b>On-device analysis.</b> This run uses the window camera (CAMERA=browser, or the background camera could not open): the window opens the camera, shows your live picture and passes the frames to the Presage SmartSpectra SDK on this computer. Nothing leaves the computer and nothing is saved.') +
       ' Out Loud requests only face landmarks, the talking flag and expressions. It does not request pulse, breathing or HRV.',
     '<b>What Out Loud keeps in memory.</b> Each set of face points is reduced at once to two numbers (lip gap, mouth width) and dropped; only the newest set is held, to draw the preview. The last 4 seconds of lip movement are kept for the meter. Calibration thresholds live in memory and vanish when the app closes.',
-    ...(app.config.practiceLog ? ['<b>The practice log is on</b> (PRACTICE_LOG=1 or npm run practice). This run also writes numbers to the app\'s logs folder: lip and jaw movement, face size, smile score, frame rate, sound level, which phrase the word check matched, and when each card opened. No images, no sound and no face points. Delete it any time.'] : []),
+    ...(app.config.practiceLog ? ['<b>The practice log is on</b> (PRACTICE_LOG=1 or npm run practice). This run also writes to the app\'s logs folder: lip and jaw movement, face size, smile score, frame rate, sound level, the words the word check heard, and when each card opened. No images, no sound and no face points. Delete it any time.'] : []),
     `<b>What is saved to disk.</b> ${app.config.practiceLog ? 'Besides that log, one' : 'One'} file, progress.json: for each card, its id, its Leitner box and when it is due again. No images, video, sound or face data. Delete it with the button below.`,
     `<b>Network.</b> The SDK sends your API key to Presage to authenticate the session, and Presage counts usage credits. SDK telemetry (aggregate session summaries, never frames or measured values) is ${tel ? 'ON because TELEMETRY=on is set in .env' : 'off (enableTelemetry: false); set TELEMETRY=on in .env to share it'}.`,
     '<b>AI.</b> Out Loud uses no AI service and never calls the SDK\'s LLM Insights. Presage documents automatic Insights built from pulse, HRV and breathing values; Out Loud requests none of those, and the study screen counts any insight packet that still arrives.',
@@ -1162,7 +1212,7 @@ async function boot() {
   renderPrivacyMini();
   setMicChip();
   if (host.onWords) host.onWords(onWords);
-  for (const i of document.querySelectorAll('#modes input')) i.addEventListener('change', () => { app.answerMode = i.value; renderModes(); });
+  for (const i of document.querySelectorAll('#modes input')) i.addEventListener('change', () => { app.answerMode = i.value; renderModes(); loadSpeech(); });
   // On battery this kind of laptop slows down by a third or more, and the SDK needs all of it.
   if (navigator.getBattery && !app.config.web) {
     navigator.getBattery().then((b) => {
@@ -1170,7 +1220,8 @@ async function boot() {
       say(); b.addEventListener('chargingchange', say);
     }).catch(() => {});
   }
-  $('btn-camera').onclick = () => beginCalibration('live');
+  $('btn-camera').onclick = () => (app.answerMode === 'speak' && !speechReady() ? downloadSpeech() : beginCalibration('live'));
+  if (host.onSpeechProgress) host.onSpeechProgress((v) => { if (app.downloading) $('btn-camera').textContent = `Downloading... ${Math.floor(v * 100)}%`; });
   $('btn-sim').onclick = () => beginCalibration('sim');
   $('btn-keys').onclick = async () => { await stopSource(); app.smileOff = true; startStudy('keys'); };
   $('btn-open-decks').onclick = () => host.openDecks();

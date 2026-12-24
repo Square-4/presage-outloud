@@ -5,8 +5,6 @@
 'use strict';
 
 const WORDS = Object.freeze({
-  minConfidence: 0.2,   // the deck's other answers and everyday words compete, so this can be low
-  otherConfidence: 0.4, // only name another answer back to you when it is fairly sure
   lipShare: 0.35,       // lips moving (or the SDK's talking flag) for at least this share of the phrase
   marginMs: 250,        // sound and picture never line up exactly
   waitLipsMs: 4000,     // camera readings can arrive late on a busy laptop
@@ -25,19 +23,19 @@ class WordCheck {
     while (this.lips.length && this.lips[0].t < t - this.o.keepLipsMs) this.lips.shift();
   }
 
-  // One phrase from the recognizer: { k: 'heard'|'unclear', start, ms, alts: [[cardId|'*', confidence, text]] }
+  // One phrase from the word check (src/speech/matcher.js already decided whose words they are):
+  // { k: 'heard', for: cardId, start, ms, alts: [[cardId | '*', fit, text]] }
   heard(msg, now) {
     const top = msg && msg.alts && msg.alts[0];
-    if (!this.card || !top) return null;
+    if (!this.card || !top || (msg.for && msg.for !== this.card)) return null;
     let end = msg.start + msg.ms;
-    // The phrase ended about half a second ago; if the audio clock says otherwise, don't trust it.
-    if (!(Math.abs(now - 600 - end) < 3000)) end = now - 600;
+    // The phrase ended a moment ago (the check takes up to a few seconds on a busy laptop).
+    if (!(now - end > -500 && now - end < 8000)) end = now - 900;
     const start = end - msg.ms;
     if (end < this.since) return null; // said before this card appeared
     const [id, conf, text] = top;
-    if (id === this.card && conf >= this.o.minConfidence) { this.pending = { start, end, conf, text, at: now }; return null; }
-    if (id !== '*' && id !== this.card && conf >= this.o.otherConfidence && msg.k === 'heard') return { type: 'other', text, conf };
-    return { type: 'unclear', text: null, conf };
+    if (id === this.card) { this.pending = { start, end, conf, text, at: now }; return null; }
+    return { type: id === '*' ? 'unclear' : 'other', text, conf };
   }
 
   // Decides a matched phrase as soon as the camera readings for that moment are in.

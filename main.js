@@ -4,14 +4,14 @@
 //     (src/sdk-host.js), and relays only face metrics to the window. The browser-camera
 //     path (bindSmartSpectraIpc) stays as a fallback: CAMERA=browser in .env
 //   - grants the camera (video only, never the microphone) to the app's own page only
-//   - in Speak mode, runs Windows' offline speech recognizer in its own process (src/listen.ps1)
+//   - in Speak mode, runs a small offline speech model in its own process (src/speech-host.js)
 //   - reads decks and stores your card progress (card ids and review dates, nothing else)
 
 'use strict';
 
 const path = require('path');
 const fs = require('fs');
-const { spawn } = require('child_process');
+const speechModel = require('./src/speech/model');
 const { app, BrowserWindow, session, ipcMain, shell, screen, utilityProcess } = require('electron');
 
 if (app.isPackaged && !process.env.SMARTSPECTRA_CAPI_PATH) {
@@ -62,7 +62,7 @@ const config = {
 // Development only: a video file stands in for the webcam in the native path.
 const TEST_VIDEO = process.env.OUTLOUD_TEST_VIDEO || '';
 
-// Practice log (PRACTICE_LOG=1 in .env, or npm run practice): one numbers-only file per run in
+// Practice log (PRACTICE_LOG=1 in .env, or npm run practice): one file per run (numbers, and the words heard) in
 // logs/, the newest 20 kept. Off by default. OUTLOUD_DEBUG_FILE=<path> picks the file instead.
 const LOG_DIR = path.join(ROOT, 'logs');
 let logFile = process.env.OUTLOUD_DEBUG_FILE || '';
@@ -86,7 +86,7 @@ function listDecks() {
 
 // The window gets the settings but not the key itself, except in the browser-camera
 // fallback, where the window-side SDK needs it.
-ipcMain.handle('outloud:config', () => ({ ...config, apiKey: config.camera === 'browser' ? config.apiKey : '', hasKey: !!config.apiKey, dataFile: progressFile(), testVideo: !!TEST_VIDEO, practiceLog: logFile, speech: speechAvailable }));
+ipcMain.handle('outloud:config', () => ({ ...config, apiKey: config.camera === 'browser' ? config.apiKey : '', hasKey: !!config.apiKey, dataFile: progressFile(), testVideo: !!TEST_VIDEO, practiceLog: logFile, speech: true, speechReady: speechModel.present(), speechMB: Math.round(speechModel.TOTAL / 1e6), testAudio: !!TEST_AUDIO }));
 
 // ---- background SDK process (native camera) --------------------------------------------
 let host = null;
@@ -129,47 +129,46 @@ ipcMain.handle('outloud:nativeFailed', () => { nativeFailed = true; return true;
 ipcMain.handle('outloud:sdk:restart', () => { if (host) host.postMessage({ kind: 'restart' }); return !!host; });
 app.on('before-quit', () => { if (host) { try { host.kill(); } catch { /* gone */ } } });
 
-// ---- Speak mode: the word check (src/listen.ps1) -----------------------------------------
-// Windows' own offline speech recognizer in a separate process. It starts only after the user
-// chose Speak and pressed the button that says so; "stop" lets go of the microphone.
+// ---- Speak mode: the word check (src/speech-host.js) -------------------------------------
+// A small speech model in a background process on this computer. The window opens the microphone
+// (only after the user chose Speak and pressed the button that says so) and passes the sound here.
 const TEST_AUDIO = process.env.OUTLOUD_TEST_AUDIO || ''; // development only: a WAV file instead of the microphone
 let ears = null;
 let earsWin = null;
-const speechAvailable = process.platform === 'win32';
+let micAllowed = false; // between words:start and words:stop; the permission handler checks it
 function toEarsWindow(msg) { if (earsWin && !earsWin.isDestroyed()) earsWin.webContents.send('outloud:words', msg); }
 function ensureEars() {
   if (ears) return ears;
-  const ps = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-  const child = spawn(ps, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', path.join(ROOT, 'src', 'listen.ps1'), ...(TEST_AUDIO ? ['-Wav', TEST_AUDIO] : [])],
-    { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] });
+  const child = utilityProcess.fork(path.join(ROOT, 'src', 'speech-host.js'), [], { serviceName: 'Out Loud word check', stdio: 'inherit' });
   ears = child;
-  let buf = '';
-  child.stdout.setEncoding('utf8');
-  child.stdout.on('data', (d) => {
-    buf += d;
-    let at;
-    while ((at = buf.indexOf('\n')) >= 0) {
-      const line = buf.slice(0, at).trim(); buf = buf.slice(at + 1);
-      if (!line) continue;
-      try { toEarsWindow(JSON.parse(line)); } catch { /* not ours */ }
-    }
-  });
-  child.stdin.on('error', () => {});
-  const gone = (why) => { if (ears !== child) return; ears = null; toEarsWindow({ k: 'error', name: 'Exited', message: String(why) }); };
-  child.on('error', (e) => gone(e.message));
-  child.on('exit', (code) => gone(code));
+  child.on('message', (msg) => toEarsWindow(msg));
+  child.on('exit', (code) => { if (ears !== child) return; ears = null; micAllowed = false; toEarsWindow({ k: 'error', name: 'Exited', message: String(code) }); });
   return child;
 }
-ipcMain.handle('outloud:words:start', (e, answers) => {
-  if (!speechAvailable || !answers || typeof answers !== 'object') return false;
+ipcMain.handle('outloud:words:start', (e, v) => {
+  if (!v || typeof v.answers !== 'object' || !speechModel.present()) return false;
   earsWin = BrowserWindow.fromWebContents(e.sender);
-  // \uXXXX keeps the pipe plain ASCII, whatever code page PowerShell uses.
-  const line = JSON.stringify({ cmd: 'start', answers }).replace(/[\u0080-\uffff]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
-  ensureEars().stdin.write(line + '\n');
+  micAllowed = !TEST_AUDIO;
+  ensureEars().postMessage({ cmd: 'start', dir: speechModel.DIR, answers: v.answers, near: v.near, wav: TEST_AUDIO || null });
   return true;
 });
-ipcMain.handle('outloud:words:stop', () => { if (ears) ears.stdin.write('{"cmd":"stop"}\n'); return true; });
+ipcMain.handle('outloud:words:load', (e) => {
+  if (!speechModel.present()) return false;
+  earsWin = BrowserWindow.fromWebContents(e.sender);
+  ensureEars().postMessage({ cmd: 'load', dir: speechModel.DIR });
+  return true;
+});
+ipcMain.on('outloud:words:card', (_e, id) => { if (ears) ears.postMessage({ cmd: 'card', id }); });
+ipcMain.on('outloud:words:audio', (_e, pcm, end) => { if (ears && micAllowed) ears.postMessage({ cmd: 'audio', pcm, end }); });
+ipcMain.handle('outloud:words:stop', () => { micAllowed = false; if (ears) ears.postMessage({ cmd: 'stop' }); return true; });
 app.on('before-quit', () => { if (ears) { const c = ears; ears = null; try { c.kill(); } catch { /* gone */ } } });
+// The model is downloaded once, only when the user presses the button that says so.
+let modelJob = null;
+ipcMain.handle('outloud:speech:download', async (e) => {
+  const tell = (v) => { if (!e.sender.isDestroyed()) e.sender.send('outloud:speech:progress', v); };
+  if (!modelJob) modelJob = speechModel.download(tell).finally(() => { modelJob = null; });
+  try { await modelJob; return { ok: true }; } catch (err) { return { ok: false, message: String((err && err.message) || err) }; }
+});
 ipcMain.handle('outloud:decks', () => listDecks());
 ipcMain.handle('outloud:progress:load', () => {
   const file = progressFile();
@@ -199,7 +198,7 @@ ipcMain.handle('outloud:progress:delete', () => {
   return !fs.existsSync(progressFile());
 });
 ipcMain.handle('outloud:openDecks', () => shell.openPath(DECKS_DIR));
-// OUTLOUD_DEBUG=1 prints numbers-only diagnostics (thresholds, counts, error names) to the
+// OUTLOUD_DEBUG=1 prints diagnostics (thresholds, counts, error names) to the
 // terminal for tuning, without images or landmarks.
 // OUTLOUD_DEBUG_FILE=<path> appends the same lines to that file instead (Electron on Windows
 // often has no console attached). Only for tuning; delete the file afterwards.
@@ -252,12 +251,12 @@ function createWindow() {
 }
 
 app.whenReady().then(() => {
-  // Camera only, only for our own bundled page. Any request that includes audio is refused.
+  // Only for our own bundled page: the camera, or the microphone while Speak mode is on. Never both in one request.
   session.defaultSession.setPermissionRequestHandler((wc, permission, callback, details) => {
     const url = (details && details.requestingUrl) || (wc && wc.getURL()) || '';
     const types = (details && details.mediaTypes) || [];
-    const cameraOnly = types.length === 1 && types[0] === 'video';
-    callback(permission === 'media' && cameraOnly && url.startsWith('file://'));
+    const fine = types.length === 1 && (types[0] === 'video' || (types[0] === 'audio' && micAllowed));
+    callback(permission === 'media' && fine && url.startsWith('file://'));
   });
   createWindow();
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });

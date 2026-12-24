@@ -88,37 +88,27 @@ function spokenForms(answer) {
   return [...out];
 }
 
-// Everyday words that compete with the answers in the word check. Mumbling and small talk then
-// land here instead of being squeezed into the nearest answer, also in a deck of two cards.
-const RIVALS = Object.freeze(['blah blah', 'blah blah blah', 'mumble mumble', 'I don\'t know', 'I have no idea', 'no idea', 'what was it', 'let me think',
-  'wait a minute', 'hold on', 'okay', 'okay okay', 'yes', 'no', 'maybe', 'hello', 'hello hello', 'testing one two three', 'one two three', 'next', 'next one please',
-  'something', 'something else', 'my name is', 'this is', 'I am', 'I think', 'and then', 'the other one', 'some kind of', 'is it', 'banana', 'apple', 'mango', 'orange',
-  'water', 'table', 'window', 'yesterday', 'tomorrow', 'morning', 'evening', 'pretty good', 'very nice', 'thank you', 'sorry', 'again', 'come on', 'what is this',
-  'who knows', 'la la la', 'ba ba ba', 'ma ma ma', 'da da da', 'na na na', 'ho hum', 'hmm', 'ah', 'oh', 'uh huh', 'rhubarb rhubarb', 'lorem ipsum', 'the quick brown fox',
-  'animal', 'number', 'colour', 'music', 'mother', 'father', 'people', 'money', 'after that', 'before that', 'all of them', 'none of them', 'forget it', 'never mind']);
-
-// "one forty by ninety" is close to "one twenty by eighty": nearby numbers compete as well.
+// "130 over 80" sounds close to "120 over 80", so for answers that are numbers the nearby numbers
+// compete, written the way the speech model writes them: { right: '206', others: ['205', '207', ...] }
 function nearbyNumbers(answer) {
-  const out = new Set();
   const m = String(answer).replace(/\([^)]*\)/g, '').match(/^\W*(\d+)(?:\/(\d+))?/);
-  if (!m) return [];
-  const a = +m[1], b = m[2] == null ? null : +m[2];
-  for (const d of [-20, -10, -6, -5, -4, -3, -2, -1, 1, 2, 3, 4, 5, 6, 10, 20, 30, 100]) {
-    if (a + d < 0) continue;
-    if (b == null) for (const s of sayNumber(a + d)) out.add(s);
-    else if (d % 10 === 0) for (const e of [0, 10, -10]) if (b + e > 0) for (const s of cross([sayNumber(a + d), ['over', 'by'], sayNumber(b + e)])) out.add(s);
-  }
-  for (const s of spokenForms(answer)) out.delete(s);
-  return [...out];
+  if (!m) return null;
+  const a = +m[1], b = m[2] == null ? null : +m[2], say = (x, y) => (y == null ? String(x) : `${x} over ${y}`);
+  const others = new Set();
+  if (b == null) { for (const d of [-20, -10, -6, -5, -4, -3, -2, -1, 1, 2, 3, 4, 5, 6, 10, 20, 100]) if (a + d >= 0) others.add(say(a + d)); }
+  else for (const d of [-20, -10, 0, 10, 20]) for (const e of [-10, 0, 10]) if ((d || e) && a + d > 0 && b + e > 0) others.add(say(a + d, b + e));
+  return { right: say(a, b), others: [...others] };
 }
 
-// What the recognizer listens for: every card's spoken forms, plus "*" for the rivals.
+// What the word check gets: how each answer of the deck is said, and the numbers near it.
 function vocabulary(cards) {
-  const v = {}, taken = new Set();
-  for (const c of cards) { v[c.id] = spokenForms(c.a); for (const s of v[c.id]) taken.add(s.toLowerCase()); }
-  const rivals = new Set([...RIVALS, ...cards.flatMap((c) => nearbyNumbers(c.a))]);
-  v['*'] = [...rivals].filter((s) => !taken.has(s.toLowerCase()));
-  return v;
+  const answers = {}, near = {};
+  for (const c of cards) {
+    answers[c.id] = spokenForms(c.a);
+    const n = nearbyNumbers(c.a);
+    if (n) near[c.id] = n;
+  }
+  return { answers, near };
 }
 
-module.exports = { spokenForms, sayNumber, nearbyNumbers, vocabulary, RIVALS };
+module.exports = { spokenForms, sayNumber, nearbyNumbers, vocabulary };
