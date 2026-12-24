@@ -362,7 +362,7 @@ function finishCalibration() {
     // On a busy laptop the camera can deliver too few frames: say that, not "your face".
     const slow = app.fpsIn != null && +app.fpsIn < 12 && app.source && app.source.kind === 'live';
     $('calib-say').textContent = r.problems.includes('face')
-      ? (slow ? `Only about ${Math.round(+app.fpsIn)} camera frames a second reached SmartSpectra, so it kept losing your face. Close other apps and plug in the charger, then try again.`
+      ? (slow ? `${+app.fpsIn < 1 ? 'Almost no camera frames' : `Only about ${Math.round(+app.fpsIn)} camera frames a second`} reached SmartSpectra, so it kept losing your face. Close other apps and plug in the charger, then try again.`
         : 'I lost your face during calibration. Check the light and distance, then try again.')
       : "I couldn't see your lips move clearly. Sit a little closer with light on your face, and try again.";
     btn('Try again', 'primary', () => beginCalibration(app.source && app.source.kind === 'simulated' ? 'sim' : 'live'));
