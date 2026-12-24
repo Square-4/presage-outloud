@@ -213,6 +213,9 @@ function quantile(values, q) {
 }
 
 // Calibration: three short phases (quiet, count aloud, smile) give personal thresholds.
+// Before calibrating: a wide-open mouth must show as at least this lip gap (closed is about 0.005,
+// speech peaks at 0.05-0.14). A smudged lens or poor light flattens it, with no SDK warning.
+const MOUTH_OPEN = 0.08;
 const LEAD_S = 3; // a get-ready countdown before each step, so nobody is rushed
 const PHASES = Object.freeze([
   { id: 'quiet', seconds: 4, next: 'relax, mouth closed, and just look at the screen',
@@ -233,6 +236,16 @@ class Calibration {
   constructor() { this.data = { quiet: [], speak: [], smile: [] }; }
 
   add(phaseId, snap) { if (snap && snap.face && this.data[phaseId]) this.data[phaseId].push(snap); }
+
+  // Did the counting show clear lip movement compared with the quiet part? `share` is how much of
+  // it may be pauses: once the step was extended, most of its latest part has to be movement.
+  sawLips(share = 0.75) {
+    const q = quantile(this.data.quiet.map((x) => x.activity), 0.9), s = quantile(this.data.speak.map((x) => x.activity), share);
+    return isNum(q) && isNum(s) && s > q * 1.6 && s - q > 0.03;
+  }
+
+  // The counting step was extended: only its latest part should count.
+  keepSpeakFrom(t) { this.data.speak = this.data.speak.filter((x) => !(x.at < t)); }
 
   result() {
     const q = this.data.quiet, s = this.data.speak, m = this.data.smile;
@@ -434,4 +447,4 @@ class CardFlow {
   }
 }
 
-module.exports = { STANDARD, LEAD_S, LM, DEFAULTS, FLOW, PHASES, SignalState, Calibration, CardFlow, mouthFeatures, happyOf, tsSeconds, median, quantile };
+module.exports = { MOUTH_OPEN, STANDARD, LEAD_S, LM, DEFAULTS, FLOW, PHASES, SignalState, Calibration, CardFlow, mouthFeatures, happyOf, tsSeconds, median, quantile };

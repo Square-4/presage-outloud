@@ -269,9 +269,10 @@ class NativeSource extends Emitter {
             if (this.stopping) return;
             const reason = this.lastErrorName;
             this.lastErrorCode = null; this.lastErrorName = null;
-            if (reason === 'NetworkError' && this.retries < 2) {
+            // TimestampGap: the laptop stalled while the camera ran (seen while the models load).
+            if ((reason === 'NetworkError' || reason === 'TimestampGap') && this.retries < 2) {
               this.retries++;
-              this.emit('recovering', this.retries);
+              this.emit('recovering', this.retries, reason);
               setTimeout(() => { if (!this.stopping) this.host.sdkRestart(); }, 1500);
             } else {
               this.emit('fatal', reason || 'error');

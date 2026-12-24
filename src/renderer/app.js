@@ -2,7 +2,7 @@
 
 'use strict';
 
-const { SignalState, Calibration, CardFlow, PHASES, LEAD_S, DEFAULTS, STANDARD } = require('./detector');
+const { SignalState, Calibration, CardFlow, PHASES, LEAD_S, MOUTH_OPEN, DEFAULTS, STANDARD } = require('./detector');
 const { parseDeck, buildSession, countDue, grade, SessionQueue } = require('./deck');
 const { LiveSource, NativeSource, SimSource } = require('./signals');
 
@@ -119,10 +119,19 @@ function setSourceChip() {
 }
 
 // Practice mode only (npm run practice): lip gap, activity and flags per packet, numbers only.
+// For tuning only: eye distance in pixels (how big the face is) and nose-to-chin length in eye
+// distances (does the jaw move even when the lips look still?).
+function faceSize(face) {
+  const l = (face.landmarks || []).at(-1), v = l && l.value;
+  if (!v || !v[33] || !v[263] || !v[1] || !v[152]) return {};
+  const eye = Math.hypot(v[263].x - v[33].x, v[263].y - v[33].y);
+  return { eye: Math.round(eye), jaw: +(Math.hypot(v[152].x - v[1].x, v[152].y - v[1].y) / eye).toFixed(3) };
+}
+
 function logTrace(m) {
   const s = app.signal, face = m.face || {};
   dlog({ ev: 'trace', sdk: s.latestT == null ? null : +s.latestT.toFixed(2), n: (face.landmarks || []).length, mouth: s.mouth == null ? null : +s.mouth.toFixed(4), act: +s.activity.toFixed(3),
-    flag: (face.talking || []).map((x) => (x.detected ? 1 : 0)).join(''), happy: s.happy == null ? null : Math.round(s.happy), width: s.width == null ? null : +s.width.toFixed(3) });
+    flag: (face.talking || []).map((x) => (x.detected ? 1 : 0)).join(''), happy: s.happy == null ? null : Math.round(s.happy), width: s.width == null ? null : +s.width.toFixed(3), ...faceSize(face) });
 }
 
 // ---- capture time ----------------------------------------------------------------------
@@ -249,7 +258,10 @@ async function startSource(kind, forceBrowser = false) {
     if (calib.active) { failCalibration(why); return; }
     banner(app.screen === 'study' ? why + ' Keys still work: Space shows the answer, Y or N grades it.' : why);
   });
-  on('recovering', (n) => { dlog({ ev: 'recovering', n }); app.reconnectNote = `The connection to Presage dropped. Reconnecting (attempt ${n} of 2)...`; banner(app.reconnectNote, 'info'); });
+  on('recovering', (n, reason) => {
+    dlog({ ev: 'recovering', n, reason });
+    if (calib.active) resetCalibration(); // half a calibration before the break is no use
+    app.reconnectNote = reason === 'TimestampGap' ? 'The camera stalled for a moment. Restarting it...' : `The connection to Presage dropped. Reconnecting (attempt ${n} of 2)...`; banner(app.reconnectNote, 'info'); });
   on('insight', (n) => { app.insightPackets = n; renderPrivacyMini(); });
   on('stream', (stream) => { $('calib-video').srcObject = stream; $('study-video').srcObject = stream; for (const id of ['calib-video', 'study-video']) $(id).play().catch(() => {}); });
   on('error', (e) => {
@@ -363,9 +375,40 @@ const calib = {
     this.seen = seen;
     // skip the first moments of a phase: people need time to react, and movement to settle
     const w = this.windows.find((x) => seen >= x.start + 0.7 && seen < x.end);
-    if (w) this.data.add(w.id, app.signal.snapshot());
+    if (w) this.data.add(w.id, { ...app.signal.snapshot(), at: seen });
+    if (this.phase === CHECK && app.signal.mouth != null) {
+      this.mouthMax = Math.max(this.mouthMax, app.signal.mouth);
+      if (app.signal.mouth >= (app.config.testVideo ? 0.03 : MOUTH_OPEN)) this.openSeen++;
+    }
   },
 };
+const CHECK = -2; // calib.phase while waiting for "open your mouth wide"
+const SPEAK_MAX_S = 18;
+
+function resetCalibration() {
+  calib.phase = -1; calib.data = new Calibration(); calib.windows = []; calib.seen = -Infinity; calib.finishSince = null;
+  calib.mouthMax = 0; calib.openSeen = 0; calib.checkSince = null; calib.faceSince = null; calib.waitingSince = nowS();
+}
+
+function calibButton(label, fn) {
+  if ([...$('calib-actions').children].some((b) => b.textContent === label)) return;
+  const b = document.createElement('button'); b.className = 'secondary'; b.type = 'button'; b.textContent = label; b.onclick = fn;
+  $('calib-actions').prepend(b);
+}
+
+// No timer: this step ends when the camera has really seen the mouth open.
+function mouthCheckTick(t) {
+  const say = (s) => { if ($('calib-say').textContent !== s) $('calib-say').textContent = s; };
+  if (calib.openSeen >= 3) {
+    dlog({ ev: 'mouth-check', ok: true, took: +(t - calib.checkSince).toFixed(1), max: +calib.mouthMax.toFixed(3) });
+    for (const b of [...$('calib-actions').children]) if (b.textContent === 'Skip this check') b.remove();
+    startPhase(0, t);
+  } else if (t - calib.checkSince > 10) {
+    if (!calib.checkHelp) { calib.checkHelp = true; dlog({ ev: 'mouth-check', ok: false, max: +calib.mouthMax.toFixed(3) }); }
+    say("I see your face, but your mouth still looks closed to me. Wipe the camera lens with a soft cloth, put a lamp in front of you, come closer, then open your mouth wide.");
+    calibButton('Skip this check', () => { dlog({ ev: 'mouth-check', skipped: true }); for (const b of [...$('calib-actions').children]) if (b.textContent === 'Skip this check') b.remove(); if (calib.phase === CHECK) startPhase(0, nowS()); });
+  } else say('First, open your mouth wide, like "aah". No hurry: I move on when I see it. The mouth in the picture should open too.');
+}
 
 function renderPhases() {
   const ol = $('phases');
@@ -387,7 +430,7 @@ async function beginCalibration(kind, forceBrowser = false) {
   $('calib-say').textContent = 'Starting the camera and connecting to Presage. The first start loads the face models and can take 20 seconds on slow internet...';
   // Calibration only starts listening once the new source is running: while the old one shuts
   // down, its last packets would otherwise start the calibration clock with no face to measure.
-  calib.active = false; calib.phase = -1; calib.data = new Calibration(); calib.windows = []; calib.seen = -Infinity; calib.finishSince = null;
+  calib.active = false; resetCalibration();
   renderPhases();
   const ok = await startSource(kind, forceBrowser);
   if (ok === 'stale') return;
@@ -399,6 +442,7 @@ async function beginCalibration(kind, forceBrowser = false) {
 }
 
 function startPhase(i, t) {
+  dlog({ ev: 'phase', id: PHASES[i].id });
   const p = PHASES[i], start = t + LEAD_S;
   calib.phase = i; calib.phaseStart = start;
   calib.windows.push({ id: p.id, start, end: start + p.seconds });
@@ -412,10 +456,11 @@ function calibTick() {
     // start once the face has been seen for a moment
     // and, for up to 10 s, once the readings have caught up (loading the models slows the start)
     if (calib.faceSince == null && fresh() && app.signal.face) calib.faceSince = t;
-    if (fresh() && app.signal.face && (app.lag < 0.8 || t - calib.faceSince > 10)) startPhase(0, t);
+    if (fresh() && app.signal.face && (app.lag < 0.8 || t - calib.faceSince > 10)) { calib.phase = CHECK; calib.checkSince = t; calib.checkHelp = false; }
     else if (t - calib.waitingSince > 25) $('calib-say').textContent = 'Still no face measurements. Check the hint on the camera picture, light and distance.';
     return;
   }
+  if (calib.phase === CHECK) { mouthCheckTick(t); return; }
   if (calib.phase >= PHASES.length) {
     // all prompts shown: wait for late readings of the last phase, but never more than 6 s
     if (calib.seen >= calib.windows[calib.windows.length - 1].end - 0.1 || t - calib.finishSince > 6) finishCalibration();
@@ -427,8 +472,15 @@ function calibTick() {
     if ($('calib-say').textContent !== text) $('calib-say').textContent = text;
     return;
   }
-  if ($('calib-say').textContent !== p.say) $('calib-say').textContent = p.say;
-  const frac = Math.min(1, (t - calib.phaseStart) / p.seconds);
+  const w = calib.windows[calib.windows.length - 1];
+  const longer = () => w.end - w.start > p.seconds + 0.5; // the step was extended
+  if (p.id === 'speak' && t >= w.end - 0.1 && w.end - w.start < SPEAK_MAX_S && !calib.data.sawLips(longer() ? 0.4 : 0.75)) {
+    w.end += 1; // keep going until the lips have been seen moving; judge only the latest part
+    calib.data.keepSpeakFrom(w.end - p.seconds);
+  }
+  const say = longer() && !calib.data.sawLips() ? "I don't see your lips moving yet. Keep counting, and open your mouth wider on each number." : p.say;
+  if ($('calib-say').textContent !== say) $('calib-say').textContent = say;
+  const frac = Math.min(1, (t - calib.phaseStart) / (w.end - w.start));
   const li = $('phases').children[calib.phase];
   if (li) li.querySelector('.fill').style.width = (frac * 100).toFixed(1) + '%';
   if (frac >= 1) {

@@ -122,7 +122,9 @@ The face model is heavy: on the 2-core laptop this was built on it takes about 7
 1.7 cores at 22 frames a second. When the computer can't keep up, readings arrive late or thin out. Calibration and
 cards go by the time the camera saw something, not when the reading arrived. If tracking falls behind or loses your
 face, the card says so, and `Space` always shows the answer. If calibration can't read you, you can carry on with
-standard settings. What helps most: charger in, browser closed, light on your face.
+standard settings. Before calibrating, Out Loud asks you to open your mouth wide and waits until the camera has really
+seen it: a blurred, dim picture can flatten the lips while the SDK still reports a good face, with no warning. The
+counting step also waits (up to 18 s) until it has seen your lips move. What helps most: a clean lens, charger in, browser closed, light on your face.
 
 ### Practice log
 
