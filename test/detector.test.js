@@ -105,10 +105,11 @@ test('card flow: no smile within the window means again; lost face pauses the cl
   const f = new CardFlow();
   f.begin(0);
   run(f, 0, 1, { face: true, speaking: true });
-  run(f, 1, 2.5, { face: true, speaking: false });
+  const shown = 1 + FLOW.quietToRevealS + 0.2;
+  run(f, 1, shown, { face: true, speaking: false });
   assert.equal(f.state, 'revealed');
-  assert.deepEqual(run(f, 2.5, 20, { face: false }), []);       // away from the camera: wait
-  const ev = run(f, 20, 27, { face: true });
+  assert.deepEqual(run(f, shown, 20, { face: false }), []);     // away from the camera: wait
+  const ev = run(f, 20, 21 + FLOW.gradeWindowS, { face: true });
   assert.equal(ev[0][0], 'again');
 });
 
@@ -219,6 +220,17 @@ test('calibration refuses when the lips moved during the quiet part', () => {
   const r = c.result();
   assert.equal(r.ok, false);
   assert.ok(r.problems.includes('moved'), JSON.stringify(r));
+});
+
+test('a pause inside an answer does not open the card, even when the talking flag misses the rest', () => {
+  const f = new CardFlow();
+  f.begin(0);
+  run(f, 0, 1, two(0.3, true));
+  run(f, 1, 2, two(0.02, false));                     // a one-second pause for thought
+  assert.deepEqual(run(f, 2, 3, two(0.3, false)), []); // more words, flag silent
+  const ev = run(f, 3, 6, two(0.02, false));
+  assert.equal(ev[0][0], 'revealed');
+  assert.ok(ev[0][1] >= 3 + FLOW.quietToRevealS - 0.05, String(ev[0][1]));
 });
 
 test('standard settings (after a failed calibration) separate a still mouth from speech', () => {

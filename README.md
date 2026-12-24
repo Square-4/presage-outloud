@@ -5,7 +5,7 @@
 Out Loud is a desktop flashcard app built on the [Presage SmartSpectra SDK](https://smartspectra.presagetech.com/docs).
 Each card's answer sits under fog. You answer out loud, or mouth it silently in a library. The camera sees your lips
 move, and when you stop, the fog clears. If you were right, smile: a held smile files the card as known. If you don't
-smile within six seconds, the card comes back later in the round. You never type or click, and the microphone is never
+smile within twelve seconds, the card comes back later in the round. You never type or click, and the microphone is never
 used.
 
 Entry for the DEV [Presage SmartSpectra SDK Challenge: Round Two](https://dev.to/challenges/presage-2026-12-09).
@@ -39,7 +39,7 @@ the SDK's face points, never the picture.*
 |---|---|
 | `face.landmarks` | Each set is reduced at once to two numbers: inner-lip gap (averaged over five point pairs) and mouth width (in eye-distance units, so distance to the camera doesn't matter). Lip **movement** per second says "speaking". The points are then dropped. |
 | `face.talking` | Also counts as speaking. Either signal is enough to start an answer; if only one of them still says "talking" after you stop, the answer opens a little later instead of staying hidden. |
-| `face.expression` (HAPPY) | A HAPPY score above your personal threshold, held for 0.45 s, grades the card "got it". While the answer is hidden it does the opposite job: lip movement that turns out to be a smile is not an answer. |
+| `face.expression` (HAPPY) | A HAPPY score above your personal threshold, held for 0.7 s, grades the card "got it". While the answer is hidden it does the opposite job: lip movement that turns out to be a smile is not an answer. |
 | validation status | Shown on the preview as plain hints ("More light on your face, please"). |
 
 Only `FACE_LANDMARKS`, `TALKING` and `EXPRESSIONS` are requested (`src/sdk-host.js`). No pulse, breathing or HRV.

@@ -2,7 +2,7 @@
 
 'use strict';
 
-const { SignalState, Calibration, CardFlow, PHASES, DEFAULTS, STANDARD } = require('./detector');
+const { SignalState, Calibration, CardFlow, PHASES, LEAD_S, DEFAULTS, STANDARD } = require('./detector');
 const { parseDeck, buildSession, countDue, grade, SessionQueue } = require('./deck');
 const { LiveSource, NativeSource, SimSource } = require('./signals');
 
@@ -386,7 +386,7 @@ async function beginCalibration(kind, forceBrowser = false) {
   $('btn-calib-cancel').onclick = cancelCalibration;
   $('calib-say').textContent = 'Starting the camera and connecting to Presage. The first start loads the face models and can take 20 seconds on slow internet...';
   // Calibration only starts listening once the new source is running: while the old one shuts
-  // down, its last packets would otherwise start the 12-second clock with no face to measure.
+  // down, its last packets would otherwise start the calibration clock with no face to measure.
   calib.active = false; calib.phase = -1; calib.data = new Calibration(); calib.windows = []; calib.seen = -Infinity; calib.finishSince = null;
   renderPhases();
   const ok = await startSource(kind, forceBrowser);
@@ -398,6 +398,13 @@ async function beginCalibration(kind, forceBrowser = false) {
   $('calib-say').textContent = 'Waiting for the first face measurements (the SDK warms up for a few seconds)...';
 }
 
+function startPhase(i, t) {
+  const p = PHASES[i], start = t + LEAD_S;
+  calib.phase = i; calib.phaseStart = start;
+  calib.windows.push({ id: p.id, start, end: start + p.seconds });
+  renderPhases();
+}
+
 function calibTick() {
   if (!calib.active) return;
   const t = nowS();
@@ -405,7 +412,7 @@ function calibTick() {
     // start once the face has been seen for a moment
     // and, for up to 10 s, once the readings have caught up (loading the models slows the start)
     if (calib.faceSince == null && fresh() && app.signal.face) calib.faceSince = t;
-    if (fresh() && app.signal.face && (app.lag < 0.8 || t - calib.faceSince > 10)) { calib.phase = 0; calib.phaseStart = t; calib.windows = [{ id: PHASES[0].id, start: t, end: t + PHASES[0].seconds }]; renderPhases(); $('calib-say').textContent = PHASES[0].say; }
+    if (fresh() && app.signal.face && (app.lag < 0.8 || t - calib.faceSince > 10)) startPhase(0, t);
     else if (t - calib.waitingSince > 25) $('calib-say').textContent = 'Still no face measurements. Check the hint on the camera picture, light and distance.';
     return;
   }
@@ -415,17 +422,18 @@ function calibTick() {
     return;
   }
   const p = PHASES[calib.phase];
+  if (t < calib.phaseStart) { // get ready
+    const text = `Get ready to ${p.next}. Starting in ${Math.ceil(calib.phaseStart - t)}`;
+    if ($('calib-say').textContent !== text) $('calib-say').textContent = text;
+    return;
+  }
+  if ($('calib-say').textContent !== p.say) $('calib-say').textContent = p.say;
   const frac = Math.min(1, (t - calib.phaseStart) / p.seconds);
   const li = $('phases').children[calib.phase];
   if (li) li.querySelector('.fill').style.width = (frac * 100).toFixed(1) + '%';
   if (frac >= 1) {
-    calib.phase++;
-    calib.phaseStart = t;
-    renderPhases();
-    if (calib.phase < PHASES.length) {
-      calib.windows.push({ id: PHASES[calib.phase].id, start: t, end: t + PHASES[calib.phase].seconds });
-      $('calib-say').textContent = PHASES[calib.phase].say;
-    } else { calib.finishSince = t; $('calib-say').textContent = 'Got it. Checking what I saw...'; }
+    if (calib.phase + 1 < PHASES.length) startPhase(calib.phase + 1, t);
+    else { calib.phase++; renderPhases(); calib.finishSince = t; $('calib-say').textContent = 'Got it. Checking what I saw...'; }
   }
 }
 
@@ -445,7 +453,7 @@ function finishCalibration() {
     // On a busy laptop the camera can deliver too few frames: say that, not "your face".
     const slow = app.fpsIn != null && +app.fpsIn < 12 && kindNow === 'live';
     $('calib-say').textContent = r.problems.includes('moved')
-      ? 'Your lips were moving during the quiet part, so I could not learn the difference. Keep your mouth relaxed and closed for the first 4 seconds, then count.'
+      ? 'Your lips were moving during the quiet part, so I could not learn the difference. Keep your mouth relaxed and closed during step 1, and count only in step 2.'
       : r.problems.includes('face')
       ? (slow ? `${+app.fpsIn < 1 ? 'Almost no camera frames' : `Only about ${Math.round(+app.fpsIn)} camera frames a second`} reached SmartSpectra, so it kept losing your face. Close other apps and plug in the charger, then try again.`
         : 'I lost your face during calibration. Check the light and distance, then try again.')
@@ -580,7 +588,7 @@ function onFlowEvent(ev, byCamera = false) {
     $('grade').hidden = false;
     const auto = app.mode === 'camera' && !app.smileOff;
     $('grade-title').textContent = auto ? 'Smile if you got it' : 'Did you get it?';
-    $('grade-sub').innerHTML = auto ? 'no smile in 6 s = see it again soon · or <kbd>Y</kbd> / <kbd>N</kbd>' : '<kbd>Y</kbd> got it · <kbd>N</kbd> again';
+    $('grade-sub').innerHTML = auto ? 'take your time · no smile in 12 s = see it again soon · or <kbd>Y</kbd> / <kbd>N</kbd>' : '<kbd>Y</kbd> got it · <kbd>N</kbd> again';
     $('ring-time').style.display = auto ? '' : 'none';
     setPrompt();
   }
@@ -612,7 +620,7 @@ async function finishCard(got, byCamera) {
     study.queue.answer(this.got, spokenFirst);
   } };
   if (byCamera) $('prompt').innerHTML = got ? 'Smiled by accident? <kbd>N</kbd> takes it back.' : 'Had it right? <kbd>Y</kbd> takes it back.';
-  const stay = byCamera ? 1500 : 650;
+  const stay = byCamera ? 3000 : 1000; // time to read the answer and to take the grade back
   study.timers.push(setTimeout(() => {
     const p = study.pending; if (!p) return;
     p.commit(); $('prompt').textContent = '';

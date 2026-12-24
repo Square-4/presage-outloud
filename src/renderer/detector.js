@@ -213,10 +213,14 @@ function quantile(values, q) {
 }
 
 // Calibration: three short phases (quiet, count aloud, smile) give personal thresholds.
+const LEAD_S = 3; // a get-ready countdown before each step, so nobody is rushed
 const PHASES = Object.freeze([
-  { id: 'quiet', seconds: 4, say: 'Look at the screen, mouth relaxed and closed.' },
-  { id: 'speak', seconds: 5, say: 'Count from one to ten with clear lip movements. I watch, I don\'t listen: sound makes no difference.' },
-  { id: 'smile', seconds: 3, say: 'Now give the camera a real smile.' },
+  { id: 'quiet', seconds: 4, next: 'relax, mouth closed, and just look at the screen',
+    say: 'Look at the screen, mouth relaxed and closed.' },
+  { id: 'speak', seconds: 6, next: 'count from one to ten, moving your lips clearly',
+    say: 'Count from one to ten with clear lip movements. I watch, I don\'t listen: sound makes no difference.' },
+  { id: 'smile', seconds: 4, next: 'give the camera a real smile',
+    say: 'Now give the camera a real smile.' },
 ]);
 
 // When calibration can't tell quiet from speaking, these work for most faces: relaxed mouths
@@ -293,17 +297,17 @@ class Calibration {
 const FLOW = Object.freeze({
   cleanSpeechS: 0.9,     // lip movement this long before a smile shows is an answer, then a grin
   speakToArmS: 0.4,      // this much speaking before we treat it as an answer
-  quietToRevealS: 0.9,   // then this much quiet reveals the answer
+  quietToRevealS: 1.8,   // then this much quiet reveals the answer (0.9 cut in on mid-answer pauses)
   // The lips and the SDK's talking flag are two witnesses. When only one still says "talking",
   // quiet time builds up at these slower rates, so one stuck signal delays the answer by a
   // couple of seconds instead of hiding it until you press Space.
-  flagOnlyRate: 0.4,     // lips still, flag on
-  lipsOnlyRate: 0.25,    // lips moving, flag off (only if the flag did fire for this answer)
+  flagOnlyRate: 0.7,     // lips still, flag on
+  lipsOnlyRate: 0.4,    // lips moving, flag off (only if the flag did fire for this answer)
   smileHint: 20,         // HAPPY at or above this (0-100): the mouth is smiling, not answering
   clearShare: 1.5,       // an answer has to reach this many times the speaking threshold once
   peakShare: 0.35,       // lips count as still below this share of this answer's own peak
-  gradeWindowS: 6,       // smile within this long after the reveal, or it comes back later
-  smileHoldS: 0.45,      // a smile has to last this long
+  gradeWindowS: 12,      // smile within this long after the reveal, or it comes back later
+  smileHoldS: 0.7,      // a smile has to last this long
   smileGraceS: 0.3,      // ignore smiles in the first moment after the reveal
 });
 
@@ -392,7 +396,11 @@ class CardFlow {
     if (sig.talking || (sig.byFlag && !this.flagStale)) this.flagSeen = true; // byFlag also catches a single blink
     const lips = sig.activity >= Math.max(sig.speakActivity, this.o.peakShare * this.peak);
     const flag = !!sig.talking;
-    if (lips) return flag || !this.flagSeen ? 0 : this.o.lipsOnlyRate;
+    if (lips) {
+      // Clear new movement is more of the answer even when the flag misses it (unless it's a smile).
+      const more = sig.activity >= this.o.clearShare * sig.speakActivity && !(sig.happy >= this.o.smileHint);
+      return flag || !this.flagSeen || more ? 0 : this.o.lipsOnlyRate;
+    }
     return flag ? this.o.flagOnlyRate : 1;
   }
 
@@ -426,4 +434,4 @@ class CardFlow {
   }
 }
 
-module.exports = { STANDARD, LM, DEFAULTS, FLOW, PHASES, SignalState, Calibration, CardFlow, mouthFeatures, happyOf, tsSeconds, median, quantile };
+module.exports = { STANDARD, LEAD_S, LM, DEFAULTS, FLOW, PHASES, SignalState, Calibration, CardFlow, mouthFeatures, happyOf, tsSeconds, median, quantile };
