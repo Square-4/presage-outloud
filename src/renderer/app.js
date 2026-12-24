@@ -719,6 +719,15 @@ window.addEventListener('keydown', (e) => {
   if ($('privacy').open) return; // typing in the "Your data" dialog never touches the card
   // A focused button must not also take Enter/Space as a click while studying.
   if (app.screen === 'study' && e.target && e.target.tagName === 'BUTTON' && (k === 'enter' || k === ' ')) { e.preventDefault(); e.target.blur(); }
+  // D shows or hides the live numbers at any moment of a round, even while a card slides away.
+  if (app.screen === 'study' && k === 'd') {
+    const show = $('debug').hidden;
+    $('debug').hidden = !show;
+    // On a short screen the numbers would sit below the fold: they take the privacy box's place.
+    $('privacy-mini').hidden = show;
+    document.querySelector('.side .keys').hidden = show;
+    return;
+  }
   if (app.screen !== 'study' || !study.flow || study.busy) {
     if (app.screen === 'study' && k === 'escape') endStudy();
     return;
@@ -732,7 +741,6 @@ window.addEventListener('keydown', (e) => {
   }
   else if ((k === 'y' || k === 'arrowright' || k === 'enter') && f.state === 'revealed') { const ev = f.grade(true); if (ev) { study.grades.keys++; onFlowEvent(ev); } }
   else if ((k === 'n' || k === 'arrowleft' || k === 'backspace') && f.state === 'revealed') { const ev = f.grade(false); if (ev) { study.grades.keys++; onFlowEvent(ev); } }
-  else if (k === 'd') $('debug').hidden = !$('debug').hidden;
   else if (k === 'escape') endStudy();
 });
 window.addEventListener('keyup', (e) => {
