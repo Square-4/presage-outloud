@@ -62,13 +62,13 @@ async function start(o) {
   s.on('frameSentThrough', (ok) => { if (ok) sent++; else dropped++; });
   framesTimer = setInterval(() => { post({ kind: 'frames', sent, dropped }); }, 1000);
 
-  if (o.testVideo) {
-    // Development only: a video file stands in for the webcam (OUTLOUD_TEST_VIDEO).
-    s.useFile(o.testVideo, { interframeDelayMs: 33 });
-  } else {
-    s.useCamera(S.CameraSelection.default, { width: o.width, height: o.height, fps: 30 });
-  }
   try {
+    if (o.testVideo) {
+      // Development only: a video file stands in for the webcam (OUTLOUD_TEST_VIDEO).
+      s.useFile(o.testVideo, { interframeDelayMs: 33 });
+    } else {
+      s.useCamera(S.CameraSelection.default, { width: o.width, height: o.height, fps: 30 });
+    }
     s.start();
     post({ kind: 'started', version: S.SmartSpectraSDK.version, input: o.testVideo ? 'file' : 'camera' });
   } catch (e) {
@@ -103,9 +103,15 @@ if (parentPid) {
   } catch (e) { console.warn('[sdk-host] watchdog unavailable', e && e.message); }
 }
 
+// Handle one message at a time: a 'start' must wait until the previous session has fully
+// stopped, because SmartSpectra sessions are process-wide and must not overlap.
+let chain = Promise.resolve();
 port.on('message', (e) => {
   const msg = e.data || {};
-  if (msg.kind === 'start') start(msg).catch((err) => post({ kind: 'startFailed', name: 'StartFailed', message: String(err && err.message || err) }));
-  else if (msg.kind === 'stop') stop();
-  else if (msg.kind === 'restart') restart();
+  chain = chain.then(() => {
+    if (msg.kind === 'start') return start(msg).catch((err) => post({ kind: 'startFailed', name: 'StartError', message: String(err && err.message || err) }));
+    if (msg.kind === 'stop') return stop();
+    if (msg.kind === 'restart') return restart();
+    return null;
+  }).catch(() => {});
 });

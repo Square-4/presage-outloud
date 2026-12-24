@@ -75,13 +75,16 @@ ipcMain.handle('outloud:config', () => ({ ...config, apiKey: config.camera === '
 // ---- background SDK process (native camera) --------------------------------------------
 let host = null;
 let hostWin = null;
+// Start failures that mean "the background camera can't work here", so the window camera may
+// take over. Key, credit and network errors are not among them.
+const FALLBACK_ERRORS = new Set(['InputUnavailable', 'HostExited', 'StartError']);
 let nativeFailed = false; // the background camera could not start, so the window path may need the key
 function toWindow(msg) { if (hostWin && !hostWin.isDestroyed()) hostWin.webContents.send('outloud:sdk', msg); }
 function ensureHost() {
   if (host) return host;
   host = utilityProcess.fork(path.join(ROOT, 'src', 'sdk-host.js'), [], { serviceName: 'Out Loud SmartSpectra', stdio: 'inherit', env: { ...process.env, OUTLOUD_PARENT_PID: String(process.pid) } });
   host.on('message', (msg) => {
-    if (msg && msg.kind === 'startFailed') nativeFailed = true;
+    if (msg && msg.kind === 'startFailed' && FALLBACK_ERRORS.has(msg.name)) nativeFailed = true;
     toWindow(msg);
   });
   host.on('exit', (code) => { host = null; toWindow({ kind: 'hostExit', code }); });

@@ -109,7 +109,7 @@ You need [Node.js 22.12+](https://nodejs.org) (Electron 43 requires it) and a we
 
 ### Keys
 
-`Space` reveal · `Y` or `→` got it · `N` or `←` again · `D` live numbers · `Esc` end the round
+`Space` reveal · `Y`, `→` or `Enter` got it · `N`, `←` or `Backspace` again · `D` live numbers · `Esc` end the round
 
 ### Settings (`.env`)
 

@@ -88,16 +88,23 @@ class LiveSource extends Emitter {
       // A network hiccup (the SDK re-checks usage credits during a session) puts the SDK in
       // kError. Restart it, at most twice. Every other error waits for the user: Presage asks
       // hosts not to restart automatically after SustainedLowFrameRate, for example.
-      if (s === ProcessingStatus.kError && !this.stopping && this.retries < 2 && this.lastErrorCode === SmartSpectraErrorCode.kNetworkError) {
-        this.retries++;
-        this.emit('recovering', this.retries);
-        setTimeout(async () => {
-          if (this.stopping || this.sdk !== sdk) return;
-          try { await sdk.reset(); await sdk.start(); } catch (e) { this.emit('fatal', 'RestartFailed'); }
-        }, 1500);
-      } else if (s === ProcessingStatus.kError && !this.stopping) {
-        this.emit('fatal', nameOf(SmartSpectraErrorCode, this.lastErrorCode));
-      }
+      if (s !== ProcessingStatus.kError || this.stopping) return;
+      // The 'error' naming the reason can arrive just after this status: decide a moment later.
+      setTimeout(() => {
+        if (this.stopping || this.sdk !== sdk) return;
+        const code = this.lastErrorCode;
+        this.lastErrorCode = null;
+        if (code === SmartSpectraErrorCode.kNetworkError && this.retries < 2) {
+          this.retries++;
+          this.emit('recovering', this.retries);
+          setTimeout(async () => {
+            if (this.stopping || this.sdk !== sdk) return;
+            try { await sdk.reset(); await sdk.start(); } catch (e) { this.emit('fatal', 'RestartFailed'); }
+          }, 1500);
+        } else {
+          this.emit('fatal', code == null ? 'error' : nameOf(SmartSpectraErrorCode, code));
+        }
+      }, 150);
     });
     // Frames the SDK accepted vs dropped: tells a slow camera apart from a busy CPU.
     sdk.on('frameSentThrough', (ok) => { if (ok) this.sent++; else this.dropped++; });
@@ -294,6 +301,7 @@ class NativeSource extends Emitter {
 
   async stop() {
     this.stopping = true;
+    if (this.pending) { const p = this.pending; this.pending = null; p.reject(Object.assign(new Error('Stopped while starting'), { name: 'Stopped', sdkName: 'Stopped' })); }
     try { await this.host.sdkStop(); } catch { /* host gone */ }
     if (this.off) { try { this.off(); } catch { /* ignore */ } this.off = null; }
     this.emit('status', 'idle');

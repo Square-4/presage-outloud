@@ -23,7 +23,7 @@ const webHost = {
 const host = window.outloudHost || webHost;
 const dlog = (obj) => { try { if (host.log) host.log({ t: +performance.now().toFixed(0), ...obj }); } catch { /* ignore */ } };
 
-const app = {
+const app = { startGen: 0, stopping: null,
   config: null,
   decks: [],
   deckId: null,
@@ -139,12 +139,16 @@ const ERRORS = {
   HostExited: 'The background SmartSpectra process stopped unexpectedly. Try again.',
 };
 // The background camera failed once this run: use the window camera from then on.
+const FALLBACK_ERRORS = new Set(['InputUnavailable', 'HostExited', 'StartError']);
 function nativeAllowed() { return !app.nativeFailed && app.config.camera !== 'browser'; }
 function markNativeFailed() { app.nativeFailed = true; if (host.nativeFailed) host.nativeFailed(); }
 
 // ---- source lifecycle ------------------------------------------------------------------
 async function startSource(kind, forceBrowser = false) {
+  const gen = ++app.startGen;
   await stopSource();
+  if (app.stopping) await app.stopping; // the previous camera must be fully off first
+  if (gen !== app.startGen) return 'stale';
   app.signal.reset();
   app.lastMetricsWall = 0; // the old source's last packet must not count as "fresh"
   app.signal.setThresholds({ ...DEFAULTS });
@@ -218,9 +222,10 @@ async function startSource(kind, forceBrowser = false) {
     dlog({ ev: 'start-failed', native, name: err && (err.sdkName || err.name), message: err && err.message });
     // The native camera could not open (driver, privacy setting, another app): fall back to
     // the window's own camera, which goes through Chromium's camera stack instead.
-    if (native && err && err.sdkName !== 'AuthenticationFailed' && err.sdkName !== 'NoKey' && err.sdkName !== 'CreditExhausted') {
+    if (native && err && FALLBACK_ERRORS.has(err.sdkName)) {
       markNativeFailed();
       await stopSource();
+      if (gen !== app.startGen) return 'stale'; // cancelled meanwhile
       banner('The background camera did not open, so Out Loud is using the window camera instead.', 'info');
       return startSource(kind, true);
     }
@@ -235,7 +240,21 @@ async function startSource(kind, forceBrowser = false) {
   return true;
 }
 
-async function stopSource() {
+// Bumping startGen makes any start still in progress give up (Cancel, Back to decks).
+function cancelStarts() { app.startGen++; }
+
+function stopSource() {
+  // Resolves only when every camera stopped so far is fully off, including one an earlier,
+  // un-awaited stop is still shutting down.
+  const prev = app.stopping;
+  const now = stopSourceNow();
+  const p = prev ? Promise.all([prev, now]).then(() => {}) : now;
+  app.stopping = p;
+  p.finally(() => { if (app.stopping === p) app.stopping = null; });
+  return p;
+}
+
+async function stopSourceNow() {
   const src = app.source; app.source = null;
   // A "reconnecting" note belongs to the session that is ending.
   if (app.reconnectNote && !$('banner').hidden && $('banner').textContent === app.reconnectNote) banner(null);
@@ -264,6 +283,7 @@ function renderDecks() {
     row.querySelector('.deck-about').textContent = (d.about || `${d.cards.length} cards`) + (d.skipped ? ` · ${d.skipped} line${d.skipped === 1 ? '' : 's'} skipped (no "question | answer")` : '');
     row.querySelector('.deck-count').innerHTML = `<b>${c.due}</b> due · <b>${c.fresh}</b> new<br>${c.total} cards`;
     row.addEventListener('click', () => { app.deckId = d.id; renderDecks(); });
+    row.querySelector('input').addEventListener('change', () => { app.deckId = d.id; renderDecks(); }); // arrow keys
     list.appendChild(row);
   }
 }
@@ -321,7 +341,7 @@ async function beginCalibration(kind, forceBrowser = false) {
   const ok = await startSource(kind, forceBrowser);
   if (ok === 'stale') return;
   if (!ok) { show('home'); return; }
-  if (app.screen !== 'calib') return; // cancelled while the camera was starting
+  if (app.screen !== 'calib') { await stopSource(); return; } // cancelled while the camera was starting
   calib.active = true; calib.waitingSince = nowS();
   app.mode = 'camera';
   $('calib-say').textContent = 'Waiting for the first face measurements (the SDK warms up for a few seconds)...';
@@ -359,13 +379,16 @@ function finishCalibration() {
   acts.textContent = '';
   const btn = (label, cls, fn) => { const b = document.createElement('button'); b.className = cls; b.type = 'button'; b.textContent = label; b.onclick = fn; acts.appendChild(b); return b; };
   if (!r.ok) {
+    // The camera goes off while the screen waits for you; "Try again" turns it back on.
+    const kindNow = app.source && app.source.kind === 'simulated' ? 'sim' : 'live';
+    stopSource();
     // On a busy laptop the camera can deliver too few frames: say that, not "your face".
-    const slow = app.fpsIn != null && +app.fpsIn < 12 && app.source && app.source.kind === 'live';
+    const slow = app.fpsIn != null && +app.fpsIn < 12 && kindNow === 'live';
     $('calib-say').textContent = r.problems.includes('face')
       ? (slow ? `${+app.fpsIn < 1 ? 'Almost no camera frames' : `Only about ${Math.round(+app.fpsIn)} camera frames a second`} reached SmartSpectra, so it kept losing your face. Close other apps and plug in the charger, then try again.`
         : 'I lost your face during calibration. Check the light and distance, then try again.')
       : "I couldn't see your lips move clearly. Sit a little closer with light on your face, and try again.";
-    btn('Try again', 'primary', () => beginCalibration(app.source && app.source.kind === 'simulated' ? 'sim' : 'live'));
+    btn('Try again', 'primary', () => beginCalibration(kindNow));
     btn('Study with keys only', 'ghost', async () => { await stopSource(); startStudy('keys'); });
     return;
   }
@@ -382,6 +405,7 @@ function finishCalibration() {
 
 function failCalibration(why) {
   calib.active = false;
+  stopSource();
   dlog({ ev: 'calibration', ok: false, problems: ['sdk'], why, counts: app.signal.counts });
   $('calib-say').textContent = why;
   const acts = $('calib-actions');
@@ -393,6 +417,7 @@ function failCalibration(why) {
 
 async function cancelCalibration() {
   calib.active = false;
+  cancelStarts();
   await stopSource();
   show('home');
 }
@@ -672,7 +697,9 @@ function logicTick() {
       talking: sig.talking, happy: sig.happy == null ? null : +sig.happy.toFixed(0), width: sig.width == null ? null : +sig.width.toFixed(3), counts: app.signal.counts });
   }
   if (app.screen === 'calib') calibTick();
-  if (app.screen === 'study') studyTick(t, sig);
+  // While "Your data" is open the round waits: no reveal or timeout behind the dialog.
+  if (app.screen === 'study' && !$('privacy').open) studyTick(t, sig);
+  else if (app.screen === 'study' && study.flow) study.flow.lastNow = t;
 }
 
 function loop() {
@@ -740,12 +767,12 @@ async function boot() {
       // same person, same light: reuse this session's calibration instead of redoing it
       const ok = await startSource(app.lastKind);
       if (ok === 'stale') return;
-      if (!ok) { show('home'); return; }
+      if (!ok) { renderDecks(); show('home'); return; }
       if (app.calibration) app.signal.setThresholds(app.calibration.thresholds);
       startStudy('camera');
     } finally { btn.disabled = false; btn.textContent = label; }
   };
-  $('btn-home').onclick = async () => { await stopSource(); $('topbar-mid').textContent = ''; renderDecks(); show('home'); };
+  $('btn-home').onclick = async () => { cancelStarts(); await stopSource(); $('topbar-mid').textContent = ''; renderDecks(); show('home'); };
   $('btn-privacy').onclick = () => { renderPrivacyDialog(); $('privacy').showModal(); };
   $('btn-privacy-close').onclick = () => $('privacy').close();
   $('privacy').addEventListener('close', () => $('btn-privacy').blur());
