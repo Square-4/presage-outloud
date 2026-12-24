@@ -118,7 +118,6 @@ function setSourceChip() {
   c.textContent = 'Camera on · SmartSpectra live'; c.className = 'chip live';
 }
 
-// Practice mode only (npm run practice): lip gap, activity and flags per packet, numbers only.
 // For tuning only: eye distance in pixels (how big the face is) and nose-to-chin length in eye
 // distances (does the jaw move even when the lips look still?).
 function faceSize(face) {
@@ -128,6 +127,7 @@ function faceSize(face) {
   return { eye: Math.round(eye), jaw: +(Math.hypot(v[152].x - v[1].x, v[152].y - v[1].y) / eye).toFixed(3) };
 }
 
+// Practice log only: lip gap, activity and flags per packet, numbers only.
 function logTrace(m) {
   const s = app.signal, face = m.face || {};
   dlog({ ev: 'trace', sdk: s.latestT == null ? null : +s.latestT.toFixed(2), n: (face.landmarks || []).length, mouth: s.mouth == null ? null : +s.mouth.toFixed(4), act: +s.activity.toFixed(3),
@@ -150,7 +150,7 @@ function trackWeakness(t) {
   if (!(late || gone || few)) { app.weakSince = null; app.weak = null; return; }
   if (app.weakSince == null) app.weakSince = t;
   if (t - app.weakSince < 1.5) return;
-  const why = gone ? "I can't see your lips" : late ? `Tracking is ${app.lag.toFixed(0)} s behind` : 'Tracking is weak';
+  const why = !app.signal.counts.landmarks ? 'The camera is starting' : gone ? "I can't see your lips" : late ? `Tracking is ${app.lag.toFixed(0)} s behind` : 'Tracking is weak';
   if (!app.weak) dlog({ ev: 'weak', why, lag: +app.lag.toFixed(2), lmPerS: app.lmPerS });
   app.weak = why;
 }
@@ -260,7 +260,7 @@ async function startSource(kind, forceBrowser = false) {
   });
   on('recovering', (n, reason) => {
     dlog({ ev: 'recovering', n, reason });
-    if (calib.active) resetCalibration(); // half a calibration before the break is no use
+    if (calib.active) { resetCalibration(); renderPhases(); $('calib-say').textContent = 'One moment, then we start again...'; } // half a calibration is no use
     app.reconnectNote = reason === 'TimestampGap' ? 'The camera stalled for a moment. Restarting it...' : `The connection to Presage dropped. Reconnecting (attempt ${n} of 2)...`; banner(app.reconnectNote, 'info'); });
   on('insight', (n) => { app.insightPackets = n; renderPrivacyMini(); });
   on('stream', (stream) => { $('calib-video').srcObject = stream; $('study-video').srcObject = stream; for (const id of ['calib-video', 'study-video']) $(id).play().catch(() => {}); });
@@ -352,6 +352,7 @@ function renderConsent() {
   const cfg = app.config;
   $('consent-telemetry').textContent = cfg.telemetry ? 'ON (you set TELEMETRY=on)' : 'off';
   const cam = $('btn-camera'), sim = $('btn-sim'), note = $('consent-note');
+  $('consent-log').hidden = !cfg.practiceLog;
   if (cfg.web) {
     cam.hidden = true; sim.hidden = false;
     note.textContent = 'Browser preview: no camera and no SDK here. Run the desktop app (npm start) for live SmartSpectra signals.';
@@ -613,7 +614,7 @@ function showCard() {
   $('stamp').textContent = '';
   study.flow.begin(nowS());
   study.busy = false;
-  study.cardStart = nowS(); study.promptKey = null;
+  study.cardStart = nowS(); study.promptKey = null; study.smiledUntil = 0;
   renderDots();
   setPrompt();
   requestAnimationFrame(() => requestAnimationFrame(() => { el.className = 'card'; }));
@@ -625,8 +626,9 @@ function setPrompt() {
   if (f.state === 'ask') {
     const long = nowS() - study.cardStart > 8;
     p.innerHTML = app.mode === 'camera'
-      ? (app.weak ? `<b>${app.weak}.</b> Press <kbd>Space</kbd> to show the answer.`
-        : long ? "Didn't catch that? Move your lips clearly, or press <kbd>Space</kbd> to show the answer."
+      ? (nowS() < study.smiledUntil ? 'That looked like a smile. <b>Say the answer</b> first.'
+        : app.weak ? `<b>${app.weak}.</b> Press <kbd>Space</kbd> to show the answer.`
+        : long ? 'Take your time. Move your lips clearly when you answer, or press <kbd>Space</kbd> to show it.'
           : '<b>Move your lips</b> as you answer. I watch, I can\'t hear. <kbd>Space</kbd> shows the answer any time.')
       : 'Say your answer, then press <kbd>Space</kbd>.';
   } else if (f.state === 'speaking') p.innerHTML = app.weak ? `<b>${app.weak}.</b> Press <kbd>Space</kbd> to show the answer.` : 'I can see you answering... <b>stop when you are done</b>.';
@@ -648,7 +650,7 @@ function onFlowEvent(ev, byCamera = false) {
   }
   if (ev === 'smiled') {
     el.classList.remove('armed'); $('fog-label').textContent = FOG;
-    $('prompt').innerHTML = 'That looked like a smile. <b>Say the answer</b> first.';
+    study.smiledUntil = nowS() + 4; study.promptKey = null; // shown for 4 s, then the usual prompt
   }
   if (ev === 'got' || ev === 'again') finishCard(ev === 'got', byCamera);
 }
@@ -722,7 +724,7 @@ function studyTick(t) {
   const f = study.flow;
   if (!f || study.busy) return;
   if (app.mode !== 'camera') f.lastNow = t;
-  const promptKey = `${f.state}|${app.mode === 'camera' ? app.weak || '' : ''}|${t - study.cardStart > 8}`;
+  const promptKey = `${f.state}|${app.mode === 'camera' ? app.weak || '' : ''}|${t - study.cardStart > 8}|${t < study.smiledUntil}`;
   if ((f.state === 'ask' || f.state === 'speaking') && study.promptKey !== promptKey) { study.promptKey = promptKey; setPrompt(); }
   if (f.state === 'revealed') {
     const total = f.o.gradeWindowS;
@@ -758,7 +760,7 @@ async function endStudy() {
     const sp = study.speech, rv = study.reveals, gr = study.grades;
     const pct = (a, b) => (b ? Math.round((100 * a) / b) + '%' : '-');
     const p = document.createElement('p'); p.className = 'small muted';
-    p.textContent = `How the camera did: ${rv.auto} of ${rv.auto + rv.manual} answers were revealed by your lips alone` +
+    p.textContent = `How the camera did: ${rv.auto} of ${rv.auto + rv.manual} answers opened by themselves when you stopped talking` +
       ` (${rv.manual} needed Space). While you answered, lip movement saw you speaking ${pct(sp.lips, sp.frames)} of the time` +
       ` and the SDK's talking flag ${pct(sp.flag, sp.frames)}. Grades: ${gr.smile} by smile, ${gr.timeout} by timeout, ${gr.keys} by key${gr.changed ? `, ${gr.changed} changed by you` : ''}.`;
     list.appendChild(p);
@@ -853,8 +855,8 @@ function renderPrivacyDialog() {
       : '<b>On-device analysis.</b> This run uses the window camera (CAMERA=browser, or the background camera could not open): the window opens the camera, shows your live picture and passes the frames to the Presage SmartSpectra SDK on this computer. Nothing leaves the computer and nothing is saved.') +
       ' Out Loud requests only face landmarks, the talking flag and expressions. It does not request pulse, breathing or HRV.',
     '<b>What Out Loud keeps in memory.</b> Each set of face points is reduced at once to two numbers (lip gap, mouth width) and dropped; only the newest set is held, to draw the preview. The last 4 seconds of lip movement are kept for the meter. Calibration thresholds live in memory and vanish when the app closes.',
-    ...(app.config.practiceLog ? ['<b>Practice mode is on.</b> This run also writes a log in the app\'s logs folder: lip-gap, smile and frame-rate numbers and when each card opened. No images and no face points. Delete it when you are done.'] : []),
-    `<b>What is saved to disk.</b> One file, progress.json: for each card, its id, its Leitner box and when it is due again. No images, video, face data or signal values. Delete it with the button below.`,
+    ...(app.config.practiceLog ? ['<b>The practice log is on</b> (PRACTICE_LOG=1 or npm run practice). This run also writes numbers to the app\'s logs folder: lip and jaw movement, face size, smile score, frame rate, and when each card opened. No images and no face points. Delete it any time.'] : []),
+    `<b>What is saved to disk.</b> ${app.config.practiceLog ? 'Besides that log, one' : 'One'} file, progress.json: for each card, its id, its Leitner box and when it is due again. No images, video or face data. Delete it with the button below.`,
     `<b>Network.</b> The SDK sends your API key to Presage to authenticate the session, and Presage counts usage credits. SDK telemetry (aggregate session summaries, never frames or measured values) is ${tel ? 'ON because TELEMETRY=on is set in .env' : 'off (enableTelemetry: false); set TELEMETRY=on in .env to share it'}.`,
     '<b>AI.</b> Out Loud uses no AI service and never calls the SDK\'s LLM Insights. Presage documents automatic Insights built from pulse, HRV and breathing values; Out Loud requests none of those, and the study screen counts any insight packet that still arrives.',
     '<b>Not a medical or monitoring tool.</b> Out Loud only decides when to show an answer. It makes no health claims, and it is meant for the person sitting in front of the camera, who turned it on.',

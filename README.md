@@ -49,8 +49,8 @@ Telemetry is off (`enableTelemetry: false`).
 
 The SDK runs in its own background process (`src/sdk-host.js`, an Electron `utilityProcess`) and **opens the webcam
 itself** (`useCamera`). Frames go from the camera straight into the SDK; the app window never receives video. What the
-window gets is the decoded face metrics, and its preview draws the 468 face points the SDK found (with the mouth outlined and enlarged), not
-your picture. The API key stays in the main and background processes; the window only gets it if the app has to
+window gets is the decoded face metrics, and its preview draws the 468 face points the SDK found (with the mouth
+outlined and enlarged), not your picture. The API key stays in the main and background processes; the window only gets it if the app has to
 fall back to the window camera.
 
 This was not the first design. The first version used the SDK's renderer entry point (`useMediaStream`): the window
@@ -64,7 +64,7 @@ and the app switches to it by itself if the native camera won't open.
 Other things learned by testing on that laptop:
 
 - The SDK re-checks usage credits with Presage during a session. On a slow, jittery connection this can end a session
-  with `NetworkError`; Out Loud restarts after that, at most twice. After `SustainedLowFrameRate` it does **not**
+  with `NetworkError`; Out Loud restarts after that, and after a stalled camera (`TimestampGap`), at most twice. After `SustainedLowFrameRate` it does **not**
   restart on its own, as Presage's docs ask, and tells you why instead.
 - On a busy laptop, readings can reach the window seconds late and several at once. Cards are judged by when the
   camera saw something, not when the reading arrived, and the preview says so when tracking falls behind.
@@ -72,10 +72,11 @@ Other things learned by testing on that laptop:
   and calibration relies on the speaking/quiet ratio (it stayed above 2x even at 4 frames a second on a recorded
   speaker) rather than a fixed margin.
 
-**A 12-second calibration** learns your lips: 4 s quiet, 5 s counting aloud, 3 s smiling. Thresholds sit 30% of the way
+**A short calibration** learns your lips: open your mouth wide once, then 4 s quiet, 6 s counting and 4 s smiling, with a
+3-2-1 before each. Thresholds sit 30% of the way
 from your quiet level to your speaking level, and halfway between your neutral and smiling expression. The app then
 **scores itself**: how often your counting read as speech and how often sitting still was mistaken for it. After each
-round, it reports how many answers your lips revealed on their own and which signal (lip movement or the SDK's talking
+round, it reports how many answers opened by themselves and which signal (lip movement or the SDK's talking
 flag) saw you speaking.
 
 Why both lip movement and `face.talking`: other builders in this challenge published that `face.talking` alone catches
@@ -104,7 +105,7 @@ You need [Node.js 22.12+](https://nodejs.org) (Electron 43 requires it) and a we
    ```bash
    npm start
    ```
-   Pick a deck, read the camera notice, press **Turn on camera and calibrate**, follow the three prompts, and study.
+   Pick a deck, read the camera notice, press **Turn on camera and calibrate**, follow the prompts, and study.
 
 ### No key? Try the interface
 
@@ -124,12 +125,13 @@ cards go by the time the camera saw something, not when the reading arrived. If 
 face, the card says so, and `Space` always shows the answer. If calibration can't read you, you can carry on with
 standard settings. Before calibrating, Out Loud asks you to open your mouth wide and waits until the camera has really
 seen it: a blurred, dim picture can flatten the lips while the SDK still reports a good face, with no warning. The
-counting step also waits (up to 18 s) until it has seen your lips move. What helps most: a clean lens, charger in, browser closed, light on your face.
+counting step also waits (up to 18 s) until it has seen your lips move. What helps most: a clean lens, light on your
+face, the charger in and the browser closed.
 
 ### Practice log
 
 `npm run practice` (or `PRACTICE_LOG=1` in `.env`) runs the same app and also writes a numbers-only file per run to
-`logs/`: lip movement, smile score, frame rate, and when each card opened. No images and no face points. It is off by
+`logs/`: lip and jaw movement, face size, smile score, frame rate, and when each card opened. No images and no face points. It is off by
 default, git-ignored, keeps the newest 20 runs, and you can delete the folder any time.
 
 ### Settings (`.env`)
@@ -165,11 +167,12 @@ back to box 0, and a missed card returns three cards later in the same round.
   opened: the SDK captures video only, and in the browser fallback the app's permission handler refuses any request
   that includes audio.
 - **Processing:** frames go from the camera into the SmartSpectra SDK in a background process on this computer. The
-  app window never receives video; it shows the face points instead. Out Loud stores no images, video, landmarks or
-  signal values. Each landmark set becomes two numbers in memory and is dropped (the newest set is kept only to draw
+  app window never receives video; it shows the face points instead. Out Loud stores no images, video or landmarks, and
+  no signal values unless you switch on the practice log. Each landmark set becomes two numbers in memory and is dropped (the newest set is kept only to draw
   the preview); the meter keeps 4 seconds of lip movement. Calibration thresholds are kept in memory only.
 - **Stored on disk:** `progress.json` in the app's user-data folder, holding card ids, Leitner boxes and due dates. The
-  *Your data* dialog shows the path and has a *Delete my saved progress* button.
+  *Your data* dialog shows the path and has a *Delete my saved progress* button. The optional
+  practice log (off by default) writes numbers to `logs/`; the same dialog says so when it is on.
 - **Network:** the SDK authenticates your API key with Presage, and Presage counts usage credits. SDK telemetry is off
   unless you set `TELEMETRY=on`; per [Presage's telemetry page](https://smartspectra.presagetech.com/docs/telemetry-and-privacy)
   it never includes frames or measured values.
