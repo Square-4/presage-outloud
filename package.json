@@ -8,6 +8,7 @@
   "scripts": {
     "build": "node build.mjs",
     "start": "npm run build && electron .",
+    "practice": "npm run build && node tools/practice.mjs",
     "web": "npm run build && node tools/serve-web.mjs",
     "test": "node --test test/",
     "smoke": "npm run build && node tools/smoke.mjs"

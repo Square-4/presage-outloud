@@ -1,12 +1,12 @@
 const test = require('node:test');
 const assert = require('node:assert');
-const { SignalState, Calibration, CardFlow, mouthFeatures } = require('../src/renderer/detector');
+const { SignalState, Calibration, CardFlow, mouthFeatures, LM, FLOW } = require('../src/renderer/detector');
 
 // synthetic landmark set: eye distance 0.16, lip gap and mouth width in eye-distance units
 function points(gap, width = 0.5) {
   const p = new Array(468).fill({ x: 0.5, y: 0.5 });
   p[33] = { x: 0.42, y: 0.4 }; p[263] = { x: 0.58, y: 0.4 };
-  p[13] = { x: 0.5, y: 0.6 - (gap * 0.16) / 2 }; p[14] = { x: 0.5, y: 0.6 + (gap * 0.16) / 2 };
+  for (const [u, d] of LM.LIP_PAIRS) { p[u] = { x: 0.5, y: 0.6 - (gap * 0.16) / 2 }; p[d] = { x: 0.5, y: 0.6 + (gap * 0.16) / 2 }; }
   p[61] = { x: 0.5 - (width * 0.16) / 2, y: 0.6 }; p[291] = { x: 0.5 + (width * 0.16) / 2, y: 0.6 };
   return p;
 }
@@ -95,7 +95,7 @@ test('card flow: speak, go quiet, answer appears, smile grades it', () => {
   assert.equal(armed[0][0], 'armed');
   const rev = run(f, 3, 5, { face: true, speaking: false });
   assert.equal(rev[0][0], 'revealed');
-  assert.ok(rev[0][1] >= 4.19 && rev[0][1] <= 4.25);
+  assert.ok(rev[0][1] >= 3 + FLOW.quietToRevealS - 0.02 && rev[0][1] <= 3 + FLOW.quietToRevealS + 0.05);
   assert.equal(f.spokenFirst, true);
   const got = run(f, 5, 6, { face: true, smiling: true });
   assert.equal(got[0][0], 'got');
@@ -140,4 +140,38 @@ test('lip activity still reads speech from a slow camera (2 landmark sets per se
   assert.equal(s.speaking, false, 'still mouth is quiet');
   for (let i = 0; i < 12; i++) { t += 0.5; s.ingest({ face: { landmarks: [{ timestamp: t * 1e6, value: points(i % 2 ? 0.02 : 0.12) }] } }); }
   assert.equal(s.byLips, true, 'mouth opening and closing at 2 fps reads as speaking');
+});
+
+// lips and flag as separate witnesses, the way the app reports them after calibration
+const two = (activity, talking) => ({ face: true, lipsCalibrated: true, speakActivity: 0.08, activity, talking, byLips: activity >= 0.08, byFlag: talking, speaking: activity >= 0.08 || talking });
+
+test('a talking flag stuck on delays the answer but cannot hide it', () => {
+  const f = new CardFlow();
+  f.begin(0);
+  run(f, 0, 0.5, two(0.02, false));
+  assert.equal(run(f, 0.5, 1.5, two(0.3, true))[0][0], 'armed');
+  const ev = run(f, 1.5, 6, two(0.02, true));          // lips still, flag never drops
+  assert.equal(ev[0][0], 'revealed');
+  assert.ok(ev[0][1] < 4.2, 'within about 2.5 s');
+});
+
+test('a flag left on from before the card does not count as an answer', () => {
+  const f = new CardFlow();
+  f.begin(0);
+  assert.deepEqual(run(f, 0, 10, two(0.02, true)), []);
+  assert.equal(f.state, 'ask');
+  assert.equal(run(f, 10, 11, two(0.3, true))[0][0], 'armed'); // moving lips still do
+});
+
+test('silent mouthing: lips alone keep the answer hidden until they stop', () => {
+  const f = new CardFlow();
+  f.begin(0);
+  assert.deepEqual(run(f, 0, 8, two(0.3, false)).map((e) => e[0]), ['armed']);
+  assert.equal(run(f, 8, 10, two(0.02, false))[0][0], 'revealed');
+});
+
+test('one noisy landmark set does not read as speaking', () => {
+  const s = new SignalState();
+  for (let k = 0; k < 30; k++) s.ingest(packet(k / 30, 1, () => (k === 20 ? 0.05 : 0.01)));
+  assert.equal(s.byLips, false);
 });

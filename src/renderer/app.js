@@ -102,6 +102,13 @@ function setSourceChip() {
   c.textContent = 'Camera on · SmartSpectra live'; c.className = 'chip live';
 }
 
+// Practice mode only (npm run practice): lip gap, activity and flags per packet, numbers only.
+function logTrace(m) {
+  const s = app.signal, face = m.face || {};
+  dlog({ ev: 'trace', sdk: s.latestT == null ? null : +s.latestT.toFixed(2), n: (face.landmarks || []).length, mouth: s.mouth == null ? null : +s.mouth.toFixed(4), act: +s.activity.toFixed(3),
+    flag: (face.talking || []).map((x) => (x.detected ? 1 : 0)).join(''), happy: s.happy == null ? null : Math.round(s.happy), width: s.width == null ? null : +s.width.toFixed(3) });
+}
+
 function fresh() { return nowS() - app.lastMetricsWall < 1.0; }
 
 function liveSnapshot() {
@@ -170,6 +177,7 @@ async function startSource(kind, forceBrowser = false) {
     // Native camera: the newest set of face points is kept only to draw the preview.
     if (native && m.face && m.face.landmarks && m.face.landmarks.length) app.points = m.face.landmarks[m.face.landmarks.length - 1].value;
     if (app.signal.ingest(m)) {
+      if (app.config.practiceLog) logTrace(m);
       app.lastMetricsWall = nowS();
       if (calib.active) calib.sample();
     }
@@ -532,6 +540,11 @@ function studyTick(t, sig) {
     study.speech.frames++; if (sig.byLips) study.speech.lips++; if (sig.byFlag) study.speech.flag++;
   }
   const ev = app.mode === 'camera' ? f.tick(t, sig) : (f.lastNow = t, null);
+  // Show that the end of the answer was noticed, so nobody reaches for Space too soon.
+  if (!ev && f.state === 'speaking') {
+    const label = f.quiet > 0.25 ? 'Got it, revealing...' : 'Answering... stop when you are done';
+    if ($('fog-label').textContent !== label) $('fog-label').textContent = label;
+  }
   if (ev === 'revealed') study.reveals.auto++;
   if (ev) dlog({ ev: 'card', what: ev, act: +sig.activity.toFixed(3), happy: sig.happy, width: sig.width && +sig.width.toFixed(3), lips: sig.byLips, flag: sig.byFlag });
   if (ev === 'got') study.grades.smile++;
@@ -667,6 +680,7 @@ function renderPrivacyDialog() {
       : '<b>On-device analysis.</b> This run uses the window camera (CAMERA=browser, or the background camera could not open): the window opens the camera, shows your live picture and passes the frames to the Presage SmartSpectra SDK on this computer. Nothing leaves the computer and nothing is saved.') +
       ' Out Loud requests only face landmarks, the talking flag and expressions. It does not request pulse, breathing or HRV.',
     '<b>What Out Loud keeps in memory.</b> Each set of face points is reduced at once to two numbers (lip gap, mouth width) and dropped; only the newest set is held, to draw the preview. The last 4 seconds of lip movement are kept for the meter. Calibration thresholds live in memory and vanish when the app closes.',
+    ...(app.config.practiceLog ? ['<b>Practice mode is on.</b> This run also writes practice.log in the app folder: lip-gap, smile and frame-rate numbers and when each card opened. No images and no face points. Delete it when you are done.'] : []),
     `<b>What is saved to disk.</b> One file, progress.json: for each card, its id, its Leitner box and when it is due again. No images, video, face data or signal values. Delete it with the button below.`,
     `<b>Network.</b> The SDK sends your API key to Presage to authenticate the session, and Presage counts usage credits. SDK telemetry (aggregate session summaries, never frames or measured values) is ${tel ? 'ON because TELEMETRY=on is set in .env' : 'off (enableTelemetry: false); set TELEMETRY=on in .env to share it'}.`,
     '<b>AI.</b> Out Loud uses no AI service and never calls the SDK\'s LLM Insights. Presage documents automatic Insights built from pulse, HRV and breathing values; Out Loud requests none of those, and the study screen counts any insight packet that still arrives.',
@@ -737,7 +751,7 @@ window.addEventListener('keydown', (e) => {
     e.preventDefault();
     const wasSpeaking = f.state === 'speaking'; // the lips had already started the answer
     const ev = f.reveal(nowS());
-    if (ev) { if (wasSpeaking && app.mode === 'camera') f.spokenFirst = true; study.reveals.manual++; onFlowEvent(ev); }
+    if (ev) { if (wasSpeaking && app.mode === 'camera') f.spokenFirst = true; study.reveals.manual++; dlog({ ev: 'card', what: 'space', wasSpeaking, quiet: +f.quiet.toFixed(2), sinceSpeech: f.lastSpeech == null ? null : +(nowS() - f.lastSpeech).toFixed(2) }); onFlowEvent(ev); }
   }
   else if ((k === 'y' || k === 'arrowright' || k === 'enter') && f.state === 'revealed') { const ev = f.grade(true); if (ev) { study.grades.keys++; onFlowEvent(ev); } }
   else if ((k === 'n' || k === 'arrowleft' || k === 'backspace') && f.state === 'revealed') { const ev = f.grade(false); if (ev) { study.grades.keys++; onFlowEvent(ev); } }

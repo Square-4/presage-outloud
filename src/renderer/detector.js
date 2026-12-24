@@ -21,6 +21,9 @@
 // MediaPipe face-mesh indices (the SDK's landmark model uses the canonical 468 layout).
 const LM = Object.freeze({
   LIP_UPPER_IN: 13, LIP_LOWER_IN: 14,
+  // five upper/lower pairs along the inner lips. Averaging them cancels much of the jitter a
+  // single pair picks up from webcam noise and head sway.
+  LIP_PAIRS: Object.freeze([[13, 14], [81, 178], [82, 87], [312, 317], [311, 402]]),
   MOUTH_LEFT: 61, MOUTH_RIGHT: 291,
   EYE_OUTER_L: 33, EYE_OUTER_R: 263,
   MIN_POINTS: 300,
@@ -32,10 +35,12 @@ const DEFAULTS = Object.freeze({
   activityWindowS: 0.6,   // lip movement is averaged over this many seconds...
   activityMinSamples: 4,  // ...stretched (up to activityMaxWindowS) until it holds this many
   activityMaxWindowS: 1.6, // landmark sets, so a slow camera still gives a usable reading
-  speakActivity: 0.15,    // eye-distances per second of lip movement that counts as speaking
-                          // (a recorded speaker measured ~0.2 at 30 fps, a still face ~0.02;
-                          // calibration replaces this with your own value)
+  speakActivity: 0.1,     // eye-distances per second of lip movement that counts as speaking
+                          // (a recorded speaker measured 0.2-0.4, a still face with webcam noise
+                          // ~0.02; calibration replaces this with your own value)
+  lipSmoothS: 0.08,       // smooths single-frame jitter out of the lip gap; syllables are slower
   talkingHoldS: 0.5,      // a face.talking=true sample keeps "speaking" true this long
+  lipsCalibrated: false,  // true once calibration found a personal lip threshold
   smileHappy: 50,         // HAPPY confidence (0-100) that counts as smiling
   smileWidth: null,       // mouth-width ratio that counts as smiling (set by calibration)
   expressionStaleS: 2.0,  // fall back to mouth width if no expression arrived for this long
@@ -63,7 +68,12 @@ function mouthFeatures(points) {
   if (!l || !r || !u || !d) return null;
   const eye = Math.hypot(r.x - l.x, r.y - l.y);
   if (!(eye > 1e-6)) return null;
-  const mouth = Math.hypot(d.x - u.x, d.y - u.y) / eye;
+  let sum = 0, n = 0;
+  for (const [a, b] of LM.LIP_PAIRS) {
+    const pa = pt(points[a]), pb = pt(points[b]);
+    if (pa && pb) { sum += Math.hypot(pb.x - pa.x, pb.y - pa.y); n++; }
+  }
+  const mouth = sum / n / eye;
   const width = ml && mr ? Math.hypot(mr.x - ml.x, mr.y - ml.y) / eye : null;
   return { mouth, width };
 }
@@ -112,9 +122,12 @@ class SignalState {
       if (!f) { this.face = false; continue; }
       this.counts.landmarks++;
       this.face = true;
-      this.mouth = f.mouth;
+      const last = this.samples[this.samples.length - 1];
+      const dt = last ? t - last.t : Infinity;
+      const keep = dt > 0 && dt < 1 ? Math.exp(-dt / this.opts.lipSmoothS) : 0;
+      this.mouth = last ? f.mouth + (last.mouth - f.mouth) * keep : f.mouth;
       if (isNum(f.width)) this.width = f.width;
-      this.samples.push({ t, mouth: f.mouth });
+      this.samples.push({ t, mouth: this.mouth });
       used = true;
     }
     for (const s of face.talking || []) {
@@ -177,6 +190,7 @@ class SignalState {
       t: this.latestT, face: this.face, activity: this.activity, mouth: this.mouth, width: this.width,
       talking: this.talkingFlag, happy: this.expressionsLive ? this.happy : null,
       speaking: this.speaking, byLips: this.byLips, byFlag: this.byFlag, smiling: this.smiling,
+      lipsCalibrated: this.opts.lipsCalibrated, speakActivity: this.opts.speakActivity,
     };
   }
 }
@@ -215,14 +229,16 @@ class Calibration {
       return out;
     }
     const quietAct = quantile(q.map((x) => x.activity), 0.9);
-    const speakAct = median(s.map((x) => x.activity));
+    // the busier part of the counting: people pause between numbers, so a median can land in a pause
+    const speakAct = quantile(s.map((x) => x.activity), 0.75);
     const talkRate = s.filter((x) => x.talking).length / s.length;
     out.stats = { quietAct, speakAct, talkRate };
     // Lip travel per second shrinks when the camera delivers fewer frames, so the margin is
     // small and the ratio does the work (measured: speech/quiet stays above 2x even at 4 fps).
     if (isNum(quietAct) && isNum(speakAct) && speakAct > quietAct * 1.6 && speakAct - quietAct > 0.03) {
-      // 40% of the way from quiet to speaking, never below the quiet noise floor
-      out.thresholds.speakActivity = Math.max(quietAct * 1.15, quietAct + 0.4 * (speakAct - quietAct));
+      // part of the way from quiet to speaking, always clear of the quiet noise floor
+      out.thresholds.lipsCalibrated = true;
+      out.thresholds.speakActivity = Math.max(quietAct * 1.4, quietAct + 0.3 * (speakAct - quietAct));
     } else if (talkRate < 0.3) {
       out.ok = false;
       out.problems.push('lips');
@@ -233,7 +249,8 @@ class Calibration {
     const thr = out.thresholds.speakActivity != null ? out.thresholds.speakActivity : DEFAULTS.speakActivity;
     const hit = (x) => x.activity >= thr || x.talking;
     out.check = { speakHit: s.filter(hit).length / s.length, quietFalse: q.filter(hit).length / q.length };
-    if (out.ok && out.check.speakHit < 0.5) { out.ok = false; out.problems.push('lips'); }
+    // With a personal lip threshold, pauses between numbers are fine; the flag alone must do better.
+    if (out.ok && out.check.speakHit < (out.thresholds.lipsCalibrated ? 0.3 : 0.5)) { out.ok = false; out.problems.push('lips'); }
 
     if (m.length >= 5) {
       const qHappy = median(q.map((x) => x.happy));
@@ -260,8 +277,14 @@ class Calibration {
 // One card's journey: ask -> speaking -> revealed -> got/again.
 // Times are wall-clock seconds supplied by the caller; signals are booleans.
 const FLOW = Object.freeze({
-  speakToArmS: 0.5,      // this much speaking before we treat it as an answer
-  quietToRevealS: 1.2,   // then this much quiet reveals the answer
+  speakToArmS: 0.4,      // this much speaking before we treat it as an answer
+  quietToRevealS: 0.9,   // then this much quiet reveals the answer
+  // The lips and the SDK's talking flag are two witnesses. When only one still says "talking",
+  // quiet time builds up at these slower rates, so one stuck signal delays the answer by a
+  // couple of seconds instead of hiding it until you press Space.
+  flagOnlyRate: 0.4,     // lips still, flag on
+  lipsOnlyRate: 0.25,    // lips moving, flag off (only if the flag did fire for this answer)
+  peakShare: 0.35,       // lips count as still below this share of this answer's own peak
   gradeWindowS: 6,       // smile within this long after the reveal, or it comes back later
   smileHoldS: 0.45,      // a smile has to last this long
   smileGraceS: 0.3,      // ignore smiles in the first moment after the reveal
@@ -275,6 +298,10 @@ class CardFlow {
     this.spoke = 0;              // seconds of speech while the answer was hidden
     this.spokenFirst = false;
     this.lastSpeech = null;
+    this.quiet = 0;              // seconds of quiet since the last clear speech
+    this.peak = 0;               // strongest lip movement in this answer
+    this.flagSeen = false;       // did the talking flag fire during this answer?
+    this.flagStale = true;       // flag still on from before this card: not an answer yet
     this.revealedAt = null;
     this.smileSince = null;
     this.gradeClock = 0;         // seconds of the grade window used (pauses when the face is lost)
@@ -286,7 +313,11 @@ class CardFlow {
   tick(now, sig) {
     const dt = Math.max(0, Math.min(0.5, now - this.lastNow));
     this.lastNow = now;
-    const speaking = !!(sig && sig.speaking);
+    let speaking = !!(sig && sig.speaking);
+    if (sig && sig.lipsCalibrated) {
+      if (!sig.byFlag) this.flagStale = false;
+      if (this.state === 'ask' && this.flagStale && !sig.byLips) speaking = false;
+    }
     const smiling = !!(sig && sig.smiling);
     const face = !(sig && sig.face === false);
 
@@ -294,12 +325,15 @@ class CardFlow {
       if (speaking) { this.spoke += dt; this.lastSpeech = now; }
       // stray blips (a cough, a lip lick) must not add up over a long think
       else if (this.lastSpeech != null && now - this.lastSpeech > 1.5) this.spoke = 0;
-      if (this.spoke >= this.o.speakToArmS) { this.state = 'speaking'; return 'armed'; }
+      this.track(sig, speaking);
+      if (this.spoke >= this.o.speakToArmS) { this.quiet = 0; this.state = 'speaking'; return 'armed'; }
       return null;
     }
     if (this.state === 'speaking') {
       if (speaking) { this.spoke += dt; this.lastSpeech = now; }
-      if (now - this.lastSpeech >= this.o.quietToRevealS) { this.spokenFirst = true; return this.reveal(now); }
+      const rate = this.track(sig, speaking);
+      this.quiet = rate === 0 ? 0 : this.quiet + dt * rate;
+      if (this.quiet >= this.o.quietToRevealS) { this.spokenFirst = true; return this.reveal(now); }
       return null;
     }
     if (this.state === 'revealed') {
@@ -315,6 +349,19 @@ class CardFlow {
       return null;
     }
     return null;
+  }
+
+  // How fast quiet time builds right now: 0 = clearly talking, 1 = clearly quiet.
+  track(sig, speaking) {
+    if (!speaking && this.state === 'ask') { this.peak = 0; this.flagSeen = false; return 1; }
+    // Without a personal lip threshold (or in tests) there is one combined signal.
+    if (!sig || !sig.lipsCalibrated) return speaking ? 0 : 1;
+    this.peak = Math.max(this.peak, sig.activity);
+    if (sig.talking) this.flagSeen = true;
+    const lips = sig.activity >= Math.max(sig.speakActivity, this.o.peakShare * this.peak);
+    const flag = !!sig.talking;
+    if (lips) return flag || !this.flagSeen ? 0 : this.o.lipsOnlyRate;
+    return flag ? this.o.flagOnlyRate : 1;
   }
 
   reveal(now) {

@@ -34,8 +34,8 @@ the SDK's face points, never the picture.*
 
 | Signal (live) | What Out Loud does with it |
 |---|---|
-| `face.landmarks` | Each set is reduced at once to two numbers: inner-lip gap and mouth width (in eye-distance units, so distance to the camera doesn't matter). Lip **movement** per second says "speaking". The points are then dropped. |
-| `face.talking` | Also counts as speaking. Either signal is enough. |
+| `face.landmarks` | Each set is reduced at once to two numbers: inner-lip gap (averaged over five point pairs) and mouth width (in eye-distance units, so distance to the camera doesn't matter). Lip **movement** per second says "speaking". The points are then dropped. |
+| `face.talking` | Also counts as speaking. Either signal is enough to start an answer; if only one of them still says "talking" after you stop, the answer opens a little later instead of staying hidden. |
 | `face.expression` (HAPPY) | A HAPPY score above your personal threshold, held for 0.45 s, grades the card "got it". |
 | validation status | Shown on the preview as plain hints ("More light on your face, please"). |
 
@@ -67,7 +67,7 @@ Other things learned by testing on that laptop:
   and calibration relies on the speaking/quiet ratio (it stayed above 2x even at 4 frames a second on a recorded
   speaker) rather than a fixed margin.
 
-**A 12-second calibration** learns your lips: 4 s quiet, 5 s counting aloud, 3 s smiling. Thresholds sit 40% of the way
+**A 12-second calibration** learns your lips: 4 s quiet, 5 s counting aloud, 3 s smiling. Thresholds sit 30% of the way
 from your quiet level to your speaking level, and halfway between your neutral and smiling expression. The app then
 **scores itself**: how often your counting read as speech and how often sitting still was mistaken for it. After each
 round, it reports how many answers your lips revealed on their own and which signal (lip movement or the SDK's talking
@@ -76,7 +76,7 @@ flag) saw you speaking.
 Why both lip movement and `face.talking`: other builders in this challenge published that `face.talking` alone catches
 only a small share of read-aloud frames and misses silent mouthing, while lip movement from landmarks catches both.
 Credit to the [Quiet Lectern](https://github.com/SEED-TO-TREE/quiet-lectern) and
-[Rehearse](https://github.com/emamira02/rehearse) write-ups, whose published findings (MediaPipe lip indices 13/14, a
+[Rehearse](https://github.com/emamira02/rehearse) write-ups, whose published findings (MediaPipe lip indices such as 13/14, a
 HAPPY threshold around 50) shaped the detector. The code here is new.
 
 ## Setup (Windows, macOS Apple Silicon, Linux x64)
@@ -110,6 +110,12 @@ You need [Node.js 22.12+](https://nodejs.org) (Electron 43 requires it) and a we
 ### Keys
 
 `Space` reveal · `Y`, `→` or `Enter` got it · `N`, `←` or `Backspace` again · `D` live numbers · `Esc` end the round
+
+### Practice mode
+
+`npm run practice` runs the same app and also writes `practice.log` in the app folder: lip-gap, smile and frame-rate
+numbers, and when each card opened. No images and no face points. It is for tuning; it is git-ignored, replaced on
+every run, and you can delete it any time. `npm start` never writes it.
 
 ### Settings (`.env`)
 

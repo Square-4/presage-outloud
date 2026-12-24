@@ -70,7 +70,7 @@ function listDecks() {
 
 // The window gets the settings but not the key itself, except in the browser-camera
 // fallback, where the window-side SDK needs it.
-ipcMain.handle('outloud:config', () => ({ ...config, apiKey: config.camera === 'browser' ? config.apiKey : '', hasKey: !!config.apiKey, dataFile: progressFile(), testVideo: !!TEST_VIDEO }));
+ipcMain.handle('outloud:config', () => ({ ...config, apiKey: config.camera === 'browser' ? config.apiKey : '', hasKey: !!config.apiKey, dataFile: progressFile(), testVideo: !!TEST_VIDEO, practiceLog: !!process.env.OUTLOUD_DEBUG_FILE }));
 
 // ---- background SDK process (native camera) --------------------------------------------
 let host = null;
