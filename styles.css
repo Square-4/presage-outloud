@@ -40,7 +40,7 @@ code { font: 13px ui-monospace, Consolas, monospace; background: var(--ink-3); p
 .banner { margin: 12px 24px 0; padding: 10px 14px; border-radius: 8px; background: #3a1d22; border: 1px solid #7a3340; color: #ffd9de; }
 .banner.info { background: #1d2a3a; border-color: #34507a; color: #d9e8ff; }
 
-.screen { padding: 24px; max-width: 1240px; margin: 0 auto; }
+.screen { padding: 24px 24px 12px; max-width: 1240px; margin: 0 auto; }
 .panel { background: var(--ink-2); border: 1px solid var(--ink-3); border-radius: 14px; padding: 20px 22px; }
 h1, h2 { font-family: var(--serif); font-weight: 600; margin: 0 0 10px; }
 h2 { font-size: 20px; }
@@ -150,9 +150,9 @@ canvas.points[hidden], video[hidden] { display: none; }
 .side { display: grid; gap: 10px; min-width: 0; }
 #sig-source { display: block; }
 .stage { min-width: 0; }
-.sig { background: var(--ink-2); border: 1px solid var(--ink-3); border-radius: 12px; padding: 12px; display: grid; gap: 10px; }
+.sig { background: var(--ink-2); border: 1px solid var(--ink-3); border-radius: 12px; padding: 12px; display: grid; gap: 7px; }
 .sig-row { grid-template-columns: 100px 1fr; }
-.privacy-mini { background: var(--ink-2); border: 1px solid var(--ink-3); border-radius: 12px; padding: 10px 12px; color: #cfc8dc; }
+.privacy-mini { background: var(--ink-2); border: 1px solid var(--ink-3); border-radius: 12px; padding: 7px 12px; color: #cfc8dc; }
 .privacy-mini b { color: var(--text); }
 .debug { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--ink); border: 1px solid var(--ink-3); border-radius: 10px; padding: 10px; margin: 0; color: #cfc8dc; }
 
@@ -175,3 +175,11 @@ dialog::backdrop { background: rgba(5, 4, 8, 0.7); }
 .no-mic { border-left: 3px solid var(--say); padding: 6px 12px; margin: 0 0 10px; }
 .power-note { color: #ffd9a8; margin: 8px 0 0; }
 .mic-none { color: var(--text); font-weight: 600; }
+.modes { display: grid; gap: 8px; margin: 0 0 18px; }
+.mode { display: grid; grid-template-columns: auto 1fr; gap: 12px; align-items: start; padding: 10px 14px; border-radius: 10px; border: 1px solid var(--line); background: var(--ink); cursor: pointer; font-size: 14px; }
+.mode:hover { border-color: #5a5270; }
+.mode.selected { border-color: var(--say); box-shadow: 0 0 0 1px var(--say) inset; }
+.mode.unavailable { opacity: 0.55; cursor: default; }
+.mode input { accent-color: var(--say); margin-top: 4px; }
+#mic-heard { overflow-wrap: anywhere; }
+.bar.thin { height: 5px; margin-top: 4px; }

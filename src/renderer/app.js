@@ -5,6 +5,8 @@
 const { SignalState, Calibration, CardFlow, PHASES, LEAD_S, MOUTH_OPEN, DEFAULTS, STANDARD } = require('./detector');
 const { parseDeck, buildSession, countDue, grade, SessionQueue } = require('./deck');
 const { LiveSource, NativeSource, SimSource } = require('./signals');
+const { WordCheck } = require('./words');
+const { vocabulary, spokenForms } = require('./answers');
 
 const $ = (id) => document.getElementById(id);
 const nowS = () => performance.now() / 1000;
@@ -13,7 +15,7 @@ const SESSION_SIZE = 12;
 // ---- host: Electron preload bridge, or a browser stand-in for the simulator ----------
 const webHost = {
   web: true,
-  async config() { return { web: true, simulate: true, hasKey: false, telemetry: false, lite: false, dataFile: 'this browser (localStorage)' }; },
+  async config() { return { web: true, simulate: true, speech: true, hasKey: false, telemetry: false, lite: false, dataFile: 'this browser (localStorage)' }; },
   async decks() { const r = await fetch('dist/decks.json'); return r.json(); },
   async loadProgress() { try { return JSON.parse(localStorage.getItem('outloud.progress') || '{}'); } catch { return {}; } },
   async saveProgress(p) { localStorage.setItem('outloud.progress', JSON.stringify(p)); return true; },
@@ -34,6 +36,10 @@ const app = { startGen: 0, stopping: null,
   insightPackets: 0,
   mode: 'keys',            // 'camera' | 'keys'
   smileOff: false,
+  answerMode: 'silent',    // 'speak' (camera and microphone) | 'silent' (camera only); chosen on the home screen
+  words: new WordCheck(),
+  mic: 'off',              // 'off' | 'starting' | 'on' | 'failed'
+  micLevel: 0, micPeak: 0, heardText: '',
   screen: 'home',
   validation: null,
   lipTrace: [],
@@ -109,6 +115,15 @@ function banner(text, kind = 'error') {
   const b = $('banner');
   if (!text) { b.hidden = true; return; }
   b.textContent = text; b.className = 'banner' + (kind === 'info' ? ' info' : ''); b.hidden = false;
+}
+
+function setMicChip() {
+  const c = $('chip-mic'), on = app.mic === 'on' || app.mic === 'starting', sim = app.mic === 'sim';
+  c.textContent = on ? 'Microphone on' : sim ? 'SIMULATED microphone' : 'Microphone off';
+  c.className = 'chip' + (on ? ' live' : sim ? ' sim' : '');
+  const show = on || sim;
+  $('mic-off').hidden = show; $('mic-on').hidden = !show; $('calib-mic-row').hidden = !show;
+  $('sim-hear').hidden = !sim;
 }
 
 function setSourceChip() {
@@ -227,6 +242,8 @@ async function startSource(kind, forceBrowser = false) {
       if (app.config.practiceLog) logTrace(m);
       app.lastMetricsWall = nowS();
       const seen = captureTime(app.signal.latestT);
+      const lips = app.signal.snapshot();
+      app.words.sawLips(Date.now() - app.lag * 1000, lips.byLips || lips.talking);
       if (calib.active) calib.sample(seen);
       studyStep(seen);
     }
@@ -277,6 +294,8 @@ async function startSource(kind, forceBrowser = false) {
   try {
     await src.start();
     if (app.source !== src) return 'stale'; // cancelled or replaced while starting
+    await startWords(src.kind === 'simulated');
+    if (app.source !== src) return 'stale';
   } catch (err) {
     if (app.source !== src) return 'stale';
     dlog({ ev: 'start-failed', native, name: err && (err.sdkName || err.name), message: err && err.message });
@@ -303,6 +322,90 @@ async function startSource(kind, forceBrowser = false) {
 // Bumping startGen makes any start still in progress give up (Cancel, Back to decks).
 function cancelStarts() { app.startGen++; }
 
+// ---- Speak mode: the microphone ----------------------------------------------------------
+// The word check runs in its own process (src/listen.ps1) and only while the camera is on.
+async function startWords(simulated) {
+  stopWords();
+  if (app.answerMode !== 'speak') return;
+  const deck = currentDeck();
+  app.micLevel = 0; app.micPeak = 0; app.heardText = '';
+  if (simulated) app.mic = 'sim';
+  else {
+    app.mic = 'starting';
+    const ok = host.wordsStart ? await host.wordsStart(vocabulary(deck.cards)) : false;
+    if (!ok) micFailed('NoRecognizer');
+  }
+  setMicChip();
+}
+
+function stopWords() {
+  if ((app.mic === 'on' || app.mic === 'starting') && host.wordsStop) host.wordsStop();
+  app.mic = 'off'; app.micLevel = 0;
+  setMicChip();
+}
+
+const speakMode = () => app.mic === 'on' || app.mic === 'starting' || app.mic === 'sim';
+
+// M during a round: Speak <-> Silent without calibrating again (you walked into a library).
+async function toggleSpeak() {
+  const f = study.flow;
+  if (!f || app.mode !== 'camera' || !app.source || !app.config.speech) return;
+  if (speakMode()) { stopWords(); app.answerMode = 'silent'; } else { app.answerMode = 'speak'; await startWords(app.source.kind === 'simulated'); }
+  if (study.flow !== f) return;
+  f.o.needWords = speakMode();
+  app.words.setCard(study.queue.current && study.queue.current.id, Date.now());
+  renderModes(); renderPrivacyMini();
+  if (f.state === 'ask' || f.state === 'speaking') { $('fog-label').textContent = fogText(); note(speakMode() ? '<b>Speak mode.</b> Say the answer: I listen and watch your lips.' : '<b>Silent mode.</b> The microphone is off. Mouth the answer.', 4); }
+  else if (f.state === 'revealed') { renderGrade(); setPrompt(); }
+}
+
+function micFailed(name) {
+  dlog({ ev: 'mic-failed', name });
+  app.mic = 'failed'; app.micLevel = 0;
+  setMicChip(); renderPrivacyMini();
+  if (study.flow) study.flow.o.needWords = false; // nobody gets stuck: this round goes on by lips alone
+  study.promptKey = null;
+  if (app.source) banner((name === 'NoMicrophone' ? 'No microphone could be opened.' : name === 'NoRecognizer' ? 'Windows has no English speech recognizer here.' : 'The word check stopped.')
+    + ' Out Loud goes on in Silent mode: it watches your lips, and you judge your answer.', 'info');
+}
+
+const DEAF = ' But I heard nothing: is the microphone muted?';
+function onWords(msg) {
+  if (msg.k === 'level') { app.micLevel = Math.max(msg.v, app.micLevel - 12); app.micPeak = Math.max(app.micPeak, msg.v); return; }
+  if (msg.k === 'sound' || msg.k === 'heard') { app.micLevel = Math.max(app.micLevel, 40); app.micPeak = Math.max(app.micPeak, 40); } // some drivers report no level
+  if (app.micPeak >= 8 && $('calib-say').textContent.endsWith(DEAF)) $('calib-say').textContent = $('calib-say').textContent.slice(0, -DEAF.length);
+  if (msg.k === 'sound') return;
+  dlog({ ev: 'words', ...msg });
+  if (msg.k === 'listening' && app.mic === 'starting') { app.mic = 'on'; setMicChip(); }
+  if (msg.k === 'error' && (app.mic === 'on' || app.mic === 'starting')) micFailed(msg.name);
+  if ((msg.k === 'heard' || msg.k === 'unclear') && speakMode() && app.screen === 'study' && study.flow) wordResult(app.words.heard(msg, Date.now()));
+}
+
+// What the word check decided about one phrase.
+function wordResult(r) {
+  const f = study.flow;
+  if (!r || !f) return;
+  dlog({ ev: 'word', card: study.queue.current && study.queue.current.id, state: f.state, ...r });
+  study.words[r.type] = (study.words[r.type] || 0) + 1;
+  const hidden = f.state === 'ask' || f.state === 'speaking';
+  if (r.type === 'right') {
+    app.heardText = r.text + ' \u2713';
+    if (study.busy) return;
+    if (!f.heard) { f.heard = true; study.promptKey = null; if (hidden) note(`I heard <b></b>.`, 3, r.text); else { renderGrade(); setPrompt(); } }
+  } else if (r.type === 'notyou' || r.type === 'nolips') {
+    app.heardText = r.text + (r.type === 'notyou' ? ' (not your lips)' : ' (lips not seen)');
+    if (hidden) note(r.type === 'notyou' ? "I heard the right answer, but <b>your lips weren't moving</b>. Say it yourself." : "I heard the right answer, but <b>I couldn't see your lips</b>. Face the camera and say it again.", 6);
+  } else if (r.type === 'other') {
+    app.heardText = r.text;
+    if (hidden) note('I heard <b></b>. Not this one: try again, or press <kbd>Space</kbd>.', 5, r.text);
+  } else app.heardText = 'not the answer';
+}
+
+// A message that stays on screen for a few seconds before the usual prompt returns.
+function note(html, seconds, text) {
+  study.note = { html, text, until: nowS() + seconds }; study.promptKey = null;
+}
+
 function stopSource() {
   // Resolves only when every camera stopped so far is fully off, including one an earlier,
   // un-awaited stop is still shutting down.
@@ -315,6 +418,7 @@ function stopSource() {
 }
 
 async function stopSourceNow() {
+  stopWords();
   const src = app.source; app.source = null;
   // A "reconnecting" note belongs to the session that is ending.
   if (app.reconnectNote && !$('banner').hidden && $('banner').textContent === app.reconnectNote) banner(null);
@@ -348,11 +452,28 @@ function renderDecks() {
   }
 }
 
+function renderModes() {
+  const speak = app.answerMode === 'speak', web = !!app.config.web;
+  for (const m of ['speak', 'silent']) {
+    $('mode-' + m).classList.toggle('selected', app.answerMode === m);
+    $('mode-' + m).querySelector('input').checked = app.answerMode === m;
+  }
+  $('mode-speak').classList.toggle('unavailable', !app.config.speech);
+  $('mode-speak').querySelector('input').disabled = !app.config.speech;
+  $('btn-camera').textContent = speak ? 'Turn on camera and microphone' : 'Turn on camera and calibrate';
+  $('consent-mic').innerHTML = web ? '<b>Microphone:</b> this browser preview never opens it.'
+    : speak ? '<b>Microphone, because you chose Speak.</b> Windows\' own offline speech recognizer compares what it hears with the answers in this deck, on this computer. Sound is never recorded, saved or sent. Choose Silent to keep the microphone off.'
+      : `<b>The microphone stays off</b> in Silent mode. Speaking is read from your lips.${app.config.speech ? '' : ' (Speak mode needs Windows.)'}`;
+  $('calib-mode').innerHTML = speak ? '<b>I watch your lips and listen for the answer.</b> Both have to agree, so move your mouth clearly and speak up.'
+    : "<b>I watch your lips. I don't listen.</b> The microphone is off, so what counts is moving your mouth clearly.";
+}
+
 function renderConsent() {
   const cfg = app.config;
   $('consent-telemetry').textContent = cfg.telemetry ? 'ON (you set TELEMETRY=on)' : 'off';
   const cam = $('btn-camera'), sim = $('btn-sim'), note = $('consent-note');
   $('consent-log').hidden = !cfg.practiceLog;
+  renderModes();
   if (cfg.web) {
     cam.hidden = true; sim.hidden = false;
     note.textContent = 'Browser preview: no camera and no SDK here. Run the desktop app (npm start) for live SmartSpectra signals.';
@@ -536,9 +657,11 @@ function finishCalibration() {
   app.smileOff = r.problems.includes('smile');
   const pct = (x) => Math.round(x * 100) + '%';
   const check = r.check ? ` Self-check: your counting read as speech ${pct(r.check.speakHit)} of the time, sitting quietly ${pct(r.check.quietFalse)}.` : '';
+  dlog({ ev: 'mic-check', mic: app.mic, peak: app.micPeak });
+  const deaf = app.mic === 'on' && app.micPeak < 8 ? DEAF : '';
   $('calib-say').textContent = (app.smileOff
     ? 'Lips: got it. Smiles were hard to tell apart, so grade with Y / N after each reveal.'
-    : 'All set. Say each answer, then smile if you were right.') + check;
+    : 'All set. Say each answer, then smile if you were right.') + check + deaf;
   btn('Start studying', 'primary', () => startStudy('camera')).focus();
   btn('Redo calibration', 'ghost', () => beginCalibration(app.source && app.source.kind === 'simulated' ? 'sim' : 'live'));
 }
@@ -582,7 +705,8 @@ function startStudy(mode) {
   if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
   study.queue = new SessionQueue(cards);
   study.results = cards.map(() => null);
-  study.flow = new CardFlow(app.smileOff || mode !== 'camera' ? { gradeWindowS: Infinity } : {});
+  study.flow = new CardFlow({ ...(app.smileOff || mode !== 'camera' ? { gradeWindowS: Infinity } : {}), needWords: mode === 'camera' && speakMode() });
+  study.words = {}; study.note = null; app.heardText = '';
   study.speech = { frames: 0, lips: 0, flag: 0 };   // which signal saw you answering
   study.reveals = { auto: 0, manual: 0 };
   study.grades = { smile: 0, timeout: 0, keys: 0 };
@@ -600,7 +724,7 @@ function renderDots() {
   q.queue.forEach((_, k) => { const i = document.createElement('i'); if (k === 0) i.className = 'cur'; dots.appendChild(i); });
 }
 
-const FOG = "Say or mouth it: I'm watching your lips";
+const fogText = () => (app.mode !== 'camera' ? 'Answer out loud, then press Space' : speakMode() ? "Say it: I'm listening and watching your lips" : "Say or mouth it: I'm watching your lips");
 function showCard() {
   if (!study.flow || study.ended) return;
   const card = study.queue.current;
@@ -609,12 +733,13 @@ function showCard() {
   el.className = 'card enter';
   $('card-q').textContent = card.q;
   $('card-answer').textContent = card.a;
-  $('fog-label').textContent = app.mode === 'camera' ? FOG : 'Answer out loud, then press Space';
+  $('fog-label').textContent = fogText();
   $('grade').hidden = true;
   $('stamp').textContent = '';
   study.flow.begin(nowS());
+  app.words.setCard(card.id, Date.now());
   study.busy = false;
-  study.cardStart = nowS(); study.promptKey = null; study.smiledUntil = 0;
+  study.cardStart = nowS(); study.promptKey = null; study.note = null;
   renderDots();
   setPrompt();
   requestAnimationFrame(() => requestAnimationFrame(() => { el.className = 'card'; }));
@@ -623,34 +748,52 @@ function showCard() {
 function setPrompt() {
   const f = study.flow, p = $('prompt');
   if (!f) return;
+  if (study.note && nowS() < study.note.until && (f.state === 'ask' || f.state === 'speaking')) {
+    p.innerHTML = study.note.html;
+    if (study.note.text) p.querySelector('b').textContent = `\u201c${study.note.text}\u201d`;
+    return;
+  }
   if (f.state === 'ask') {
     const long = nowS() - study.cardStart > 8;
     p.innerHTML = app.mode === 'camera'
-      ? (nowS() < study.smiledUntil ? 'That looked like a smile. <b>Say the answer</b> first.'
-        : app.weak ? `<b>${app.weak}.</b> Press <kbd>Space</kbd> to show the answer.`
+      ? (app.weak ? `<b>${app.weak}.</b> Press <kbd>Space</kbd> to show the answer.`
         : long ? 'Take your time. Move your lips clearly when you answer, or press <kbd>Space</kbd> to show it.'
-          : '<b>Move your lips</b> as you answer. I watch, I can\'t hear. <kbd>Space</kbd> shows the answer any time.')
+          : speakMode() ? '<b>Say the answer.</b> The card opens when I hear it from your lips. <kbd>Space</kbd> shows it any time.'
+            : '<b>Move your lips</b> as you answer. I watch, I can\'t hear. <kbd>Space</kbd> shows the answer any time.')
       : 'Say your answer, then press <kbd>Space</kbd>.';
-  } else if (f.state === 'speaking') p.innerHTML = app.weak ? `<b>${app.weak}.</b> Press <kbd>Space</kbd> to show the answer.` : 'I can see you answering... <b>stop when you are done</b>.';
+  } else if (f.state === 'speaking') p.innerHTML = app.weak ? `<b>${app.weak}.</b> Press <kbd>Space</kbd> to show the answer.` : f.o.needWords ? 'I can see you talking. <b>Listening for the answer...</b>' : 'I can see you answering... <b>stop when you are done</b>.';
+  else if (f.state === 'revealed' && f.o.needWords) p.innerHTML = f.heard ? `I heard the right answer, and your lips said it. <b>${app.smileOff ? 'Well done!' : 'Smile!'}</b>`
+    : 'I didn\'t hear the answer, so a smile won\'t count. <kbd>Y</kbd> if you did say it.';
   else if (f.state === 'revealed') p.innerHTML = f.spokenFirst ? 'You answered first. I can\'t check your words: were you right?' : 'Revealed. Were you right?';
   else p.textContent = '';
 }
 
+// What to do now that the answer is visible. In Speak mode a smile needs the heard answer first.
+function renderGrade() {
+  const f = study.flow, unheard = f.o.needWords && !f.heard;
+  const auto = app.mode === 'camera' && !app.smileOff && !unheard;
+  $('grade-title').textContent = auto ? 'Smile if you got it' : unheard ? 'Did you say it?' : 'Did you get it?';
+  $('grade-sub').innerHTML = auto ? 'take your time · no smile in 12 s = see it again soon · or <kbd>Y</kbd> / <kbd>N</kbd>' : '<kbd>Y</kbd> got it · <kbd>N</kbd> again';
+  $('ring-time').style.display = Number.isFinite(f.o.gradeWindowS) ? '' : 'none';
+}
+
 function onFlowEvent(ev, byCamera = false) {
   const el = $('card');
-  if (ev === 'armed') { el.classList.add('armed'); $('fog-label').textContent = 'Answering... stop when you are done'; setPrompt(); }
+  if (ev === 'armed') { el.classList.add('armed'); $('fog-label').textContent = study.flow.o.needWords ? 'Listening... say the answer' : 'Answering... stop when you are done'; setPrompt(); }
   if (ev === 'revealed') {
     el.classList.remove('armed'); el.classList.add('revealed');
     $('grade').hidden = false;
-    const auto = app.mode === 'camera' && !app.smileOff;
-    $('grade-title').textContent = auto ? 'Smile if you got it' : 'Did you get it?';
-    $('grade-sub').innerHTML = auto ? 'take your time · no smile in 12 s = see it again soon · or <kbd>Y</kbd> / <kbd>N</kbd>' : '<kbd>Y</kbd> got it · <kbd>N</kbd> again';
-    $('ring-time').style.display = auto ? '' : 'none';
+    renderGrade();
     setPrompt();
   }
   if (ev === 'smiled') {
-    el.classList.remove('armed'); $('fog-label').textContent = FOG;
-    study.smiledUntil = nowS() + 4; study.promptKey = null; // shown for 4 s, then the usual prompt
+    el.classList.remove('armed'); $('fog-label').textContent = fogText();
+    note('That looked like a smile. <b>Say the answer</b> first.', 4);
+  }
+  if (ev === 'unheard') { // lips moved, but the right words never came: the card stays shut
+    study.words.unheard = (study.words.unheard || 0) + 1;
+    el.classList.remove('armed'); $('fog-label').textContent = fogText();
+    if (!study.note || nowS() > study.note.until - 1) note("I saw you talking, but <b>I didn't hear the answer</b>. Say it again clearly, or press <kbd>Space</kbd>.", 6);
   }
   if (ev === 'got' || ev === 'again') finishCard(ev === 'got', byCamera);
 }
@@ -709,7 +852,7 @@ function studyStep(t) {
   const ev = f.tick(t, sig);
   // Show that the end of the answer was noticed, so nobody reaches for Space too soon.
   if (!ev && f.state === 'speaking') {
-    const label = f.quiet > 0.25 ? 'Got it, revealing...' : 'Answering... stop when you are done';
+    const label = f.heard ? 'Got it, revealing...' : f.o.needWords ? 'Listening... say the answer' : f.quiet > 0.25 ? 'Got it, revealing...' : 'Answering... stop when you are done';
     if ($('fog-label').textContent !== label) $('fog-label').textContent = label;
   }
   if (ev === 'revealed') { study.reveals.auto++; f.revealedAt = f.lastNow = nowS(); } // the answer is visible from now on
@@ -722,9 +865,10 @@ function studyStep(t) {
 // The clock on screen: prompts and rings, 20 times a second.
 function studyTick(t) {
   const f = study.flow;
+  if (f && speakMode()) wordResult(app.words.tick(Date.now()));
   if (!f || study.busy) return;
   if (app.mode !== 'camera') f.lastNow = t;
-  const promptKey = `${f.state}|${app.mode === 'camera' ? app.weak || '' : ''}|${t - study.cardStart > 8}|${t < study.smiledUntil}`;
+  const promptKey = `${f.state}|${app.mode === 'camera' ? app.weak || '' : ''}|${t - study.cardStart > 8}|${study.note && t < study.note.until ? study.note.until : ''}`;
   if ((f.state === 'ask' || f.state === 'speaking') && study.promptKey !== promptKey) { study.promptKey = promptKey; setPrompt(); }
   if (f.state === 'revealed') {
     const total = f.o.gradeWindowS;
@@ -739,7 +883,8 @@ async function endStudy() {
   study.timers.forEach(clearTimeout); study.timers = [];
   if (study.pending) study.pending.commit(); // a grade still on screen counts
   const s = study.queue.summary();
-  dlog({ ev: 'round', summary: s, speech: study.speech, reveals: study.reveals, grades: study.grades, counts: app.signal.counts, insights: app.insightPackets, maxLag: +(app.maxLag || 0).toFixed(2) });
+  dlog({ ev: 'round', summary: s, speech: study.speech, words: study.words, reveals: study.reveals, grades: study.grades, counts: app.signal.counts, insights: app.insightPackets, maxLag: +(app.maxLag || 0).toFixed(2) });
+  study.flowNeededWords = !!(study.flow && study.flow.o.needWords);
   study.flow = null;
   // the camera goes off at the end of every round
   app.lastKind = app.source ? (app.source.kind === 'simulated' ? 'sim' : 'live') : null;
@@ -763,6 +908,8 @@ async function endStudy() {
     p.textContent = `How the camera did: ${rv.auto} of ${rv.auto + rv.manual} answers opened by themselves when you stopped talking` +
       ` (${rv.manual} needed Space). While you answered, lip movement saw you speaking ${pct(sp.lips, sp.frames)} of the time` +
       ` and the SDK's talking flag ${pct(sp.flag, sp.frames)}. Grades: ${gr.smile} by smile, ${gr.timeout} by timeout, ${gr.keys} by key${gr.changed ? `, ${gr.changed} changed by you` : ''}.`;
+    if (s.cards && study.flowNeededWords) p.textContent += ` Right answers heard from your lips: ${study.words.right || 0}. Talking without the right answer: ${study.words.unheard || 0}.` +
+      (study.words.notyou ? ` Refused because your lips weren't moving: ${study.words.notyou}.` : '');
     list.appendChild(p);
   }
   if (study.free) {
@@ -812,6 +959,8 @@ function renderMeters(t, sig) {
     bar.style.width = (sig.face ? smilePct : 0).toFixed(0) + '%';
     bar.style.background = sig.smiling ? '#3fbf86' : '#6d6582';
   }
+  for (const id of ['calib-mic', 'study-mic']) $(id).style.width = Math.min(100, app.micLevel * 2) + '%';
+  if ($('mic-heard').textContent !== (app.heardText || 'listening...')) $('mic-heard').textContent = app.heardText || 'listening...';
   $('dot-talk').className = 'dot' + (fresh() && sig.talking ? ' on' : '');
   drawLips(app.screen === 'calib' ? 'calib-lips' : 'study-lips', t);
   if (app.previewMode === 'points') drawPoints(app.screen === 'calib' ? 'calib-points' : 'study-points');
@@ -819,7 +968,7 @@ function renderMeters(t, sig) {
   for (const id of ['calib-hint', 'study-hint']) { $(id).textContent = hint; $(id).className = 'cam-hint' + (app.validation && !app.validation.ok ? ' warn' : ''); }
   if (app.source) {
     const c = app.signal.counts;
-    $('sig-source').textContent = `${app.source.kind === 'simulated' ? 'SIMULATED' : 'SmartSpectra ' + (app.source.version || '')} · ${c.landmarks} face sets · ${c.talking} talking · ${c.expressions} expression`;
+    $('sig-source').textContent = `${app.source.kind === 'simulated' ? 'SIMULATED' : 'SDK ' + (app.source.version || '')} · ${c.landmarks} faces · ${c.talking} talking · ${c.expressions} smiles`;
   } else {
     $('sig-source').textContent = app.mode === 'keys' ? 'Keys-only mode: camera off' : 'Signals: none';
   }
@@ -841,22 +990,24 @@ function renderMeters(t, sig) {
 function renderPrivacyMini() {
   const live = app.source && app.source.kind === 'live';
   $('privacy-mini').innerHTML =
+    (speakMode() ? `<b>Sound:</b> ${app.mic === 'sim' ? 'simulated, no microphone' : 'checked on this computer; not saved'}<br>` : '') +
     `<b>Video:</b> ${!app.source ? 'camera off' : app.source.native ? 'straight into the SDK on this computer, never to this window; not saved' : 'analysed on this computer, not saved'}<br>` +
     `<b>SDK telemetry:</b> ${app.config && app.config.telemetry ? 'on (TELEMETRY=on)' : 'off'}<br>` +
-    `<b>AI insight packets:</b> ${live ? app.insightPackets : 0} received (Out Loud never asks for any)`;
+    `<b>AI insight packets:</b> ${live ? app.insightPackets : 0} (never requested)`;
 }
 
 function renderPrivacyDialog() {
   const tel = app.config.telemetry;
   const items = [
-    '<b>Camera.</b> Turns on only after you press "Turn on camera" and off when you finish the round, go back, or close the app. Out Loud asks for video only; the app refuses any microphone request.',
+    '<b>Camera.</b> Turns on only after you press "Turn on camera" and off when you finish the round, go back, or close the app. The window itself can never open the microphone.',
+    `<b>Microphone.</b> ${app.config.speech ? 'Off, unless you choose Speak. Then Windows\' built-in offline speech recognizer listens in a separate process while the camera is on, and compares the sound with the answers in your deck. Out Loud gets the matched phrase and a sound level, never the audio. Nothing is recorded, saved or sent, and Windows is told not to learn from your voice.' : 'Never used here: Speak mode needs Windows.'}`,
     (nativeAllowed()
       ? '<b>On-device analysis.</b> The Presage SmartSpectra SDK runs in a background process on this computer and opens the webcam itself, so frames go from the camera straight into the SDK and this window never receives video. The preview shows the face points the SDK found, not your picture.'
       : '<b>On-device analysis.</b> This run uses the window camera (CAMERA=browser, or the background camera could not open): the window opens the camera, shows your live picture and passes the frames to the Presage SmartSpectra SDK on this computer. Nothing leaves the computer and nothing is saved.') +
       ' Out Loud requests only face landmarks, the talking flag and expressions. It does not request pulse, breathing or HRV.',
     '<b>What Out Loud keeps in memory.</b> Each set of face points is reduced at once to two numbers (lip gap, mouth width) and dropped; only the newest set is held, to draw the preview. The last 4 seconds of lip movement are kept for the meter. Calibration thresholds live in memory and vanish when the app closes.',
-    ...(app.config.practiceLog ? ['<b>The practice log is on</b> (PRACTICE_LOG=1 or npm run practice). This run also writes numbers to the app\'s logs folder: lip and jaw movement, face size, smile score, frame rate, and when each card opened. No images and no face points. Delete it any time.'] : []),
-    `<b>What is saved to disk.</b> ${app.config.practiceLog ? 'Besides that log, one' : 'One'} file, progress.json: for each card, its id, its Leitner box and when it is due again. No images, video or face data. Delete it with the button below.`,
+    ...(app.config.practiceLog ? ['<b>The practice log is on</b> (PRACTICE_LOG=1 or npm run practice). This run also writes numbers to the app\'s logs folder: lip and jaw movement, face size, smile score, frame rate, sound level, which phrase the word check matched, and when each card opened. No images, no sound and no face points. Delete it any time.'] : []),
+    `<b>What is saved to disk.</b> ${app.config.practiceLog ? 'Besides that log, one' : 'One'} file, progress.json: for each card, its id, its Leitner box and when it is due again. No images, video, sound or face data. Delete it with the button below.`,
     `<b>Network.</b> The SDK sends your API key to Presage to authenticate the session, and Presage counts usage credits. SDK telemetry (aggregate session summaries, never frames or measured values) is ${tel ? 'ON because TELEMETRY=on is set in .env' : 'off (enableTelemetry: false); set TELEMETRY=on in .env to share it'}.`,
     '<b>AI.</b> Out Loud uses no AI service and never calls the SDK\'s LLM Insights. Presage documents automatic Insights built from pulse, HRV and breathing values; Out Loud requests none of those, and the study screen counts any insight packet that still arrives.',
     '<b>Not a medical or monitoring tool.</b> Out Loud only decides when to show an answer. It makes no health claims, and it is meant for the person sitting in front of the camera, who turned it on.',
@@ -909,6 +1060,10 @@ window.addEventListener('keydown', (e) => {
   if (app.source && app.source.kind === 'simulated') {
     if (k === 't') app.source.talk = true;
     if (k === 's') app.source.smile = true;
+    if (k === 'h' && app.mic === 'sim' && app.screen === 'study' && study.queue && study.queue.current) {
+      const c = study.queue.current;
+      onWords({ k: 'heard', start: Date.now() - 1300, ms: 700, alts: [[c.id, 0.9, spokenForms(c.a)[0]]] });
+    }
   }
   if ($('privacy').open) return; // typing in the "Your data" dialog never touches the card
   // A focused button must not also take Enter/Space as a click while studying.
@@ -922,6 +1077,7 @@ window.addEventListener('keydown', (e) => {
     document.querySelector('.side .keys').hidden = show;
     return;
   }
+  if (app.screen === 'study' && k === 'm' && !study.busy) { toggleSpeak(); return; }
   if (app.screen !== 'study' || !study.flow || study.busy) {
     if (app.screen === 'study' && k === 'escape') endStudy();
     else if (app.screen === 'study' && study.pending && ['y', 'arrowright', 'enter'].includes(k)) changeGrade(true);
@@ -933,7 +1089,7 @@ window.addEventListener('keydown', (e) => {
     e.preventDefault();
     const wasSpeaking = f.state === 'speaking'; // the lips had already started the answer
     const ev = f.reveal(nowS());
-    if (ev) { if (wasSpeaking && app.mode === 'camera') f.spokenFirst = true; study.reveals.manual++; dlog({ ev: 'card', what: 'space', wasSpeaking, spoke: +f.spoke.toFixed(2), peak: +f.peak.toFixed(3), thr: +app.signal.opts.speakActivity.toFixed(3), lag: +app.lag.toFixed(2), weak: app.weak, quiet: +f.quiet.toFixed(2), sinceSpeech: f.lastSpeech == null ? null : +(nowS() - f.lastSpeech).toFixed(2) }); onFlowEvent(ev); }
+    if (ev) { if (wasSpeaking && app.mode === 'camera' && (!f.o.needWords || f.heard)) f.spokenFirst = true; study.reveals.manual++; dlog({ ev: 'card', what: 'space', wasSpeaking, spoke: +f.spoke.toFixed(2), peak: +f.peak.toFixed(3), thr: +app.signal.opts.speakActivity.toFixed(3), lag: +app.lag.toFixed(2), weak: app.weak, quiet: +f.quiet.toFixed(2), sinceSpeech: f.lastSpeech == null ? null : +(nowS() - f.lastSpeech).toFixed(2) }); onFlowEvent(ev); }
   }
   else if ((k === 'y' || k === 'arrowright' || k === 'enter') && f.state === 'revealed') { const ev = f.grade(true); if (ev) { study.grades.keys++; onFlowEvent(ev); } }
   else if ((k === 'n' || k === 'arrowleft' || k === 'backspace') && f.state === 'revealed') { const ev = f.grade(false); if (ev) { study.grades.keys++; onFlowEvent(ev); } }
@@ -954,9 +1110,13 @@ async function boot() {
   app.decks = raw.map((d) => parseDeck(d.text, d.id)).filter((d) => d.cards.length);
   app.deckId = app.decks[0] ? app.decks[0].id : null;
   app.progress = await host.loadProgress();
+  if (app.config.speech) app.answerMode = 'speak';
   renderDecks();
   renderConsent();
   renderPrivacyMini();
+  setMicChip();
+  if (host.onWords) host.onWords(onWords);
+  for (const i of document.querySelectorAll('#modes input')) i.addEventListener('change', () => { app.answerMode = i.value; renderModes(); });
   // On battery this kind of laptop slows down by a third or more, and the SDK needs all of it.
   if (navigator.getBattery && !app.config.web) {
     navigator.getBattery().then((b) => {

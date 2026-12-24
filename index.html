@@ -13,7 +13,7 @@
     <div class="brand"><span class="brand-mark" aria-hidden="true"></span>Out Loud</div>
     <div class="topbar-mid" id="topbar-mid"></div>
     <div class="topbar-right">
-      <span class="chip" title="Out Loud never opens the microphone. It reads your lips from the camera.">No microphone</span>
+      <span class="chip" id="chip-mic">Microphone off</span>
       <span class="chip" id="chip-source">Camera off</span>
       <button class="link" id="btn-privacy" type="button">Your data</button>
     </div>
@@ -26,11 +26,11 @@
     <section class="hero">
       <h1>Flashcards that stay hidden<br>until you <em>say the answer</em>.</h1>
       <p class="lede">Answer each card out loud (or mouth it in a silent library). Out Loud watches your lips
-        through the Presage SmartSpectra SDK, reveals the answer when you finish, and reads the smile you make
-        when you were right. No microphone, no typing, no clicking.</p>
+        through the Presage SmartSpectra SDK, opens the card when you have answered, and reads the smile you make
+        when you were right. No typing, no clicking.</p>
       <ol class="how">
-        <li><b>Say it.</b> The answer is fogged. Speak or mouth it with clear lip movements: Out Loud watches, it can't hear.</li>
-        <li><b>See it.</b> Stop talking and the fog clears.</li>
+        <li><b>Say it.</b> The answer is fogged. Speak it, or mouth it silently where you can't talk.</li>
+        <li><b>See it.</b> The fog clears once your own lips have given the answer.</li>
         <li><b>Smile if you got it.</b> No smile in twelve seconds and the card comes back later.</li>
       </ol>
     </section>
@@ -44,10 +44,17 @@
       </div>
 
       <div class="panel consent" id="consent">
+        <h2>How will you answer?</h2>
+        <div class="modes" id="modes">
+          <label class="mode" id="mode-speak"><input type="radio" name="mode" value="speak"><span><b>Speak</b> · camera and microphone<br>
+            <span class="muted">Opens only when it hears the right answer while <i>your</i> lips are moving. Mumbling doesn't count.</span></span></label>
+          <label class="mode" id="mode-silent"><input type="radio" name="mode" value="silent"><span><b>Silent</b> · camera only<br>
+            <span class="muted">For a library: mouth the answer. It sees that you answered, not what you said, so you judge yourself.</span></span></label>
+        </div>
         <h2>Before the camera turns on</h2>
         <ul class="facts">
           <li><b>Camera only, only while you study.</b> The light goes off when you finish or close the app.</li>
-          <li><b>Never the microphone.</b> Out Loud never asks for it. Speaking is read from your lips.</li>
+          <li id="consent-mic"></li>
           <li><b>Video stays on this computer.</b> The SmartSpectra SDK opens the camera itself and analyses
             frames on-device. This window never receives your video: the preview shows face points, not your
             picture. (If the background camera cannot open, the window opens it instead and shows your live
@@ -76,11 +83,11 @@
         <video id="calib-video" autoplay playsinline muted></video>
         <canvas id="calib-points" class="points" width="480" height="360" hidden aria-label="The face points SmartSpectra sees"></canvas>
         <div class="cam-hint" id="calib-hint">Starting the camera...</div>
-        <div class="sim-note" id="calib-sim" hidden>SIMULATED: hold <kbd>T</kbd> to talk, <kbd>S</kbd> to smile</div>
+        <div class="sim-note" id="calib-sim" hidden>SIMULATED: hold <kbd>T</kbd> to move your lips, <kbd>S</kbd> to smile</div>
       </div>
       <div class="calib-side">
         <h2>Three short steps to learn your face</h2>
-        <p class="no-mic"><b>I watch your lips. I don't listen.</b> There is no microphone, so what counts is moving your mouth clearly.</p>
+        <p class="no-mic" id="calib-mode"></p>
         <p class="muted">Everyone's lips move differently. Out Loud measures yours once, keeps the three
           thresholds in memory and forgets them when you close the app.</p>
         <ol class="phases" id="phases"></ol>
@@ -88,6 +95,7 @@
         <div class="meters">
           <div class="meter"><span>Lips</span><canvas id="calib-lips" width="300" height="44"></canvas></div>
           <div class="meter"><span>Smile</span><div class="bar"><div id="calib-smile"></div></div></div>
+          <div class="meter" id="calib-mic-row" hidden><span>Microphone</span><div class="bar"><div id="calib-mic"></div></div></div>
         </div>
         <div class="actions" id="calib-actions">
           <button class="ghost" id="btn-calib-cancel" type="button">Cancel</button>
@@ -126,10 +134,10 @@
           <video id="study-video" autoplay playsinline muted></video>
           <canvas id="study-points" class="points wide" width="480" height="270" hidden aria-label="The face points SmartSpectra sees"></canvas>
           <div class="cam-hint" id="study-hint"></div>
-          <div class="sim-note" id="study-sim" hidden>SIMULATED: hold <kbd>T</kbd> talk, <kbd>S</kbd> smile</div>
+          <div class="sim-note" id="study-sim" hidden>SIMULATED: hold <kbd>T</kbd> lips, <kbd>S</kbd> smile<span id="sim-hear">, press <kbd>H</kbd> to say the right answer</span></div>
         </div>
         <div class="sig">
-          <div class="sig-row"><span>Microphone</span><b class="mic-none">none: I read lips, not sound</b></div>
+          <div class="sig-row"><span>Microphone</span><b class="mic-none" id="mic-off">off: I read lips, not sound</b><div id="mic-on" hidden><b class="mic-none" id="mic-heard">listening...</b><div class="bar thin"><div id="study-mic"></div></div></div></div>
           <div class="sig-row"><span>Lips moving</span><canvas id="study-lips" width="220" height="40"></canvas></div>
           <div class="sig-row"><span>Talking, by sight</span><span class="dot" id="dot-talk"></span></div>
           <div class="sig-row"><span>Smile</span><div class="bar"><div id="study-smile"></div></div></div>
@@ -137,7 +145,7 @@
         </div>
         <div class="privacy-mini small" id="privacy-mini"></div>
         <div class="keys small muted">
-          <kbd>Space</kbd> reveal · <kbd>Y</kbd> got it · <kbd>N</kbd> again · <kbd>D</kbd> numbers · <kbd>Esc</kbd> finish
+          <kbd>Space</kbd> reveal · <kbd>Y</kbd> got it · <kbd>N</kbd> again · <kbd>M</kbd> mic · <kbd>D</kbd> numbers · <kbd>Esc</kbd> end
         </div>
         <pre class="debug small" id="debug" hidden></pre>
       </aside>

@@ -3,10 +3,13 @@
 **Flashcards that stay hidden until you say the answer.**
 
 Out Loud is a desktop flashcard app built on the [Presage SmartSpectra SDK](https://smartspectra.presagetech.com/docs).
-Each card's answer sits under fog. You answer out loud, or mouth it silently in a library. The camera sees your lips
-move, and when you stop, the fog clears. If you were right, smile: a held smile files the card as known. If you don't
-smile within twelve seconds, the card comes back later in the round. You never type or click, and the microphone is never
-used.
+Each card's answer sits under fog, and only your own mouth can clear it. If you were right, smile: a held smile files
+the card as known. If you don't smile within twelve seconds, the card comes back later in the round. You never type or
+click. There are two ways to answer:
+
+- **Speak** (camera + microphone, Windows): the card opens only when the right answer is *heard* while the camera sees
+  *your* lips saying it. Mumbling doesn't open it. Neither does a friend, or a phone, saying the answer for you.
+- **Silent** (camera only): for a library. Mouth the answer; when your lips stop, the fog clears and you judge yourself.
 
 Entry for the DEV [Presage SmartSpectra SDK Challenge: Round Two](https://dev.to/challenges/presage-2026-12-09).
 
@@ -16,7 +19,8 @@ Entry for the DEV [Presage SmartSpectra SDK Challenge: Round Two](https://dev.to
 |---|---|
 | ![](docs/calibration.png) | ![](docs/revealed.png) |
 
-*Screenshots from a test run in which a recorded video stood in for the webcam (`OUTLOUD_TEST_VIDEO`). The preview is
+*Screenshots from a test run in which a recorded video stood in for the webcam and a synthetic voice for the microphone
+(`OUTLOUD_TEST_VIDEO`, `OUTLOUD_TEST_AUDIO`). The preview is
 the SDK's face points, never the picture.*
 
 ## Why it works this way
@@ -29,8 +33,9 @@ the SDK's face points, never the picture.*
   effect* ([MacLeod et al., 2010](https://uwaterloo.ca/memory-attention-cognition-lab/sites/default/files/uploads/files/jeplmc10-2.pdf)).
   Mouthing helped in that study too, which is why silent mouthing counts.
 - **The safe failure.** If the camera misses a smile, the worst case is that you see a card one extra time.
-- **What it can't know.** Out Loud sees that you answered, not what you said, so you are the judge, as with paper
-  flashcards. Smiling alone doesn't open a card, a smile only counts if it starts after the reveal, and for a moment
+- **What it can't know.** In Silent mode Out Loud sees that you answered, not what you said, so you are the judge, as
+  with paper flashcards. In Speak mode it checks the words, and it can mishear: `Space` then `Y` overrules it. In both,
+  smiling alone doesn't open a card, a smile only counts if it starts after the reveal, and for a moment
   after each grade `N` takes back a smile you didn't mean (or `Y` a missed one).
 
 ## How it uses SmartSpectra
@@ -44,6 +49,27 @@ the SDK's face points, never the picture.*
 
 Only `FACE_LANDMARKS`, `TALKING` and `EXPRESSIONS` are requested (`src/sdk-host.js`). No pulse, breathing or HRV.
 Telemetry is off (`enableTelemetry: false`).
+
+### Speak mode: two sensors have to agree
+
+![The right answer was heard, but the lips on camera were still, so the card stays fogged](docs/not-your-lips.png)
+
+A microphone alone can be fooled by anyone in the room, and a camera alone can't tell an answer from a mumble. Speak
+mode needs both at the same moment (`src/renderer/words.js`):
+
+1. Windows' built-in offline speech recognizer (`System.Speech`, run by `src/listen.ps1` in its own process) listens for
+   the answers in your deck. `src/renderer/answers.js` turns a written answer into the ways people say it ("The sinoatrial
+   (SA) node" → "sinoatrial node", "S A node"; "120/80 mm Hg" → "one twenty over eighty"). The deck's other answers,
+   nearby numbers and some 70 everyday phrases compete with it, so mumbling lands there instead.
+2. SmartSpectra says whether your lips were moving, or its talking flag was on, for at least 35% of that phrase. If not,
+   the card stays shut: "I heard the right answer, but your lips weren't moving."
+
+After `Space`, a smile doesn't count until the answer has been heard. If there is no microphone or no English
+recognizer, the round carries on in Silent mode and says so. `M` switches between the two during a round.
+
+Measured on the two word decks with two synthetic voices (not real speakers): 76 of 80 right answers recognized, 2 of
+1170 comparisons mistook one deck answer for another, and unrelated phrases matched a given card in 8 of 1984. Single
+letters (the element symbols deck) are harder: 16 of 22.
 
 ### Where the SDK runs, and why
 
@@ -105,17 +131,19 @@ You need [Node.js 22.12+](https://nodejs.org) (Electron 43 requires it) and a we
    ```bash
    npm start
    ```
-   Pick a deck, read the camera notice, press **Turn on camera and calibrate**, follow the prompts, and study.
+   Pick a deck, read the camera notice, choose Speak or Silent, press the **Turn on camera** button, follow the
+   prompts, and study.
 
 ### No key? Try the interface
 
-- `npm run web` opens a browser-only version at http://127.0.0.1:5178 with **simulated** signals (hold `T` to talk,
-  `S` to smile). It never touches a camera and is labelled SIMULATED everywhere.
+- `npm run web` opens a browser-only version at http://127.0.0.1:5178 with **simulated** signals (hold `T` to move
+  your lips, `S` to smile, `H` to "say" the right answer). It never touches a camera or a microphone and is labelled
+  SIMULATED everywhere. Press `H` without `T` to see a stranger's voice refused.
 - **Study with keys only** works in the desktop app without a camera: `Space` reveals, `Y` / `N` grades.
 
 ### Keys
 
-`Space` reveal · `Y`, `→` or `Enter` got it · `N`, `←` or `Backspace` again · `D` live numbers · `Esc` end the round
+`Space` reveal · `Y`, `→` or `Enter` got it · `N`, `←` or `Backspace` again · `M` Speak / Silent · `D` live numbers · `Esc` end the round
 
 ### Slow laptop, late readings
 
@@ -131,7 +159,8 @@ face, the charger in and the browser closed.
 ### Practice log
 
 `npm run practice` (or `PRACTICE_LOG=1` in `.env`) runs the same app and also writes a numbers-only file per run to
-`logs/`: lip and jaw movement, face size, smile score, frame rate, and when each card opened. No images and no face points. It is off by
+`logs/`: lip and jaw movement, face size, smile score, frame rate, which phrase the word check
+matched, and when each card opened. No images, no sound and no face points. It is off by
 default, git-ignored, keeps the newest 20 runs, and you can delete the folder any time.
 
 ### Settings (`.env`)
@@ -162,10 +191,14 @@ back to box 0, and a missed card returns three cards later in the same round.
 
 ## Consent and data handling
 
-- **Camera:** off until you press *Turn on camera and calibrate* after reading the notice; off again at the end of each
-  round, when you go back, or when you close the app (the background SDK process is stopped). The microphone is never
-  opened: the SDK captures video only, and in the browser fallback the app's permission handler refuses any request
-  that includes audio.
+- **Camera:** off until you press the *Turn on camera* button after reading the notice; off again at the end of each
+  round, when you go back, or when you close the app (the background SDK process is stopped). The SDK
+  captures video only.
+- **Microphone:** off, unless you choose Speak, where the button says "Turn on camera and microphone". It then runs
+  only while the camera does. Windows' offline recognizer compares the sound in memory with your deck's answers in a
+  separate process; Out Loud receives the matched phrase and a sound level, never the audio. Nothing is recorded, saved
+  or sent, and the recognizer is told not to adapt to your voice. The app window itself can't open a microphone: its
+  permission handler refuses every request that includes audio.
 - **Processing:** frames go from the camera into the SmartSpectra SDK in a background process on this computer. The
   app window never receives video; it shows the face points instead. Out Loud stores no images, video or landmarks, and
   no signal values unless you switch on the practice log. Each landmark set becomes two numbers in memory and is dropped (the newest set is kept only to draw
@@ -176,7 +209,7 @@ back to box 0, and a missed card returns three cards later in the same round.
 - **Network:** the SDK authenticates your API key with Presage, and Presage counts usage credits. SDK telemetry is off
   unless you set `TELEMETRY=on`; per [Presage's telemetry page](https://smartspectra.presagetech.com/docs/telemetry-and-privacy)
   it never includes frames or measured values.
-- **AI:** none. Out Loud never calls the SDK's LLM Insights. Presage documents automatic Insights built from pulse, HRV
+- **AI services:** none. Speech is matched on your computer by Windows. Out Loud never calls the SDK's LLM Insights. Presage documents automatic Insights built from pulse, HRV
   and breathing; Out Loud requests none of those, and the study screen shows a running count of any insight packet that
   arrives anyway (it should stay at 0).
 - **Not medical, not monitoring.** It decides when to show an answer. No health claims, and it is for the person who
@@ -192,12 +225,14 @@ npm run web   # browser simulator
 
 Testing without a webcam: `OUTLOUD_TEST_VIDEO=C:/path/clip.avi npm start` makes the background SDK read a video file
 instead of the camera (the Windows build reads MJPEG `.avi`; it would not open H.264 `.mp4`). `OUTLOUD_DEBUG_FILE=<path>`
-writes numbers-only diagnostics (frames accepted per second, thresholds, card events) to a file.
+writes numbers-only diagnostics (frames accepted per second, thresholds, card events) to a file. `OUTLOUD_TEST_AUDIO=<path>`
+(16 kHz mono WAV) stands in for the microphone.
 
 Layout: `main.js` (Electron main, `.env`, IPC, background SDK process, camera permission), `src/sdk-host.js` (the SDK
 with native camera capture, in a `utilityProcess`), `src/preload.js` (SDK bridge + small app API, bundled by esbuild
 because sandboxed preloads can't `require` files), `src/renderer/detector.js` (signals → speaking/smiling, calibration,
-card state machine), `src/renderer/deck.js` (deck parser, Leitner), `src/renderer/signals.js` (native, browser and
+card state machine), `src/renderer/words.js` and `answers.js` (Speak mode's rule and spoken forms), `src/listen.ps1` and
+`listen.cs` (the offline recognizer), `src/renderer/deck.js` (deck parser, Leitner), `src/renderer/signals.js` (native, browser and
 simulator sources), `src/renderer/app.js` (screens).
 
 The Electron main/preload wiring follows Presage's

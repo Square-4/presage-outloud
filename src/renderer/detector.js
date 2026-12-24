@@ -346,9 +346,12 @@ class CardFlow {
     this.gradeClock = 0;         // seconds of the grade window used (pauses when the face is lost)
     this.result = null;
     this.lastNow = now;
+    this.heard = false;          // Speak mode: the right answer was heard from your lips
+    this.heardFor = 0; this.calm = 0;
   }
 
-  // Returns an event name when something changed: 'armed' | 'revealed' | 'got' | 'again'.
+  // Returns an event name when something changed: 'armed' | 'revealed' | 'smiled' | 'unheard' | 'got' | 'again'.
+  // With needWords (Speak mode) moving lips alone never open a card: `heard` must be set.
   tick(now, sig) {
     if (now < this.lastNow) return null; // measured before this card (or this answer) appeared
     const dt = Math.min(0.5, now - this.lastNow);
@@ -361,8 +364,16 @@ class CardFlow {
       // unless the talking flag agrees that you are speaking.
       if (this.state === 'ask' && sig.happy != null && sig.happy >= this.o.smileHint && !sig.talking) { speaking = false; this.spoke = 0; }
     }
-    const smiling = !!(sig && sig.smiling);
+    const smiling = !!(sig && sig.smiling) && (!this.o.needWords || this.heard); // a smile can't vouch for unheard words
     const face = !(sig && sig.face === false);
+
+    if (this.o.needWords && this.heard && (this.state === 'ask' || this.state === 'speaking')) {
+      // The right words are in. Open once the lips rest, so a longer answer can be finished.
+      this.heardFor += dt;
+      this.calm = this.track(sig, speaking) === 0 ? 0 : this.calm + dt;
+      if (this.calm >= 0.5 || this.heardFor >= 2.5) { this.spokenFirst = true; return this.reveal(now); }
+      return null;
+    }
 
     if (this.state === 'ask') {
       if (speaking) { this.spoke += dt; this.lastSpeech = now; }
@@ -384,6 +395,10 @@ class CardFlow {
         return 'smiled';
       }
       if (speaking) this.cleanSpeech += dt;
+      if (this.quiet >= this.o.quietToRevealS && this.o.needWords) {
+        this.state = 'ask'; this.spoke = 0; this.quiet = 0; this.cleanSpeech = 0; this.flagStale = true; // you may try again
+        return 'unheard';
+      }
       if (this.quiet >= this.o.quietToRevealS) { this.spokenFirst = true; return this.reveal(now); }
       return null;
     }

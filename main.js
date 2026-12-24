@@ -4,12 +4,14 @@
 //     (src/sdk-host.js), and relays only face metrics to the window. The browser-camera
 //     path (bindSmartSpectraIpc) stays as a fallback: CAMERA=browser in .env
 //   - grants the camera (video only, never the microphone) to the app's own page only
+//   - in Speak mode, runs Windows' offline speech recognizer in its own process (src/listen.ps1)
 //   - reads decks and stores your card progress (card ids and review dates, nothing else)
 
 'use strict';
 
 const path = require('path');
 const fs = require('fs');
+const { spawn } = require('child_process');
 const { app, BrowserWindow, session, ipcMain, shell, screen, utilityProcess } = require('electron');
 
 if (app.isPackaged && !process.env.SMARTSPECTRA_CAPI_PATH) {
@@ -84,7 +86,7 @@ function listDecks() {
 
 // The window gets the settings but not the key itself, except in the browser-camera
 // fallback, where the window-side SDK needs it.
-ipcMain.handle('outloud:config', () => ({ ...config, apiKey: config.camera === 'browser' ? config.apiKey : '', hasKey: !!config.apiKey, dataFile: progressFile(), testVideo: !!TEST_VIDEO, practiceLog: logFile }));
+ipcMain.handle('outloud:config', () => ({ ...config, apiKey: config.camera === 'browser' ? config.apiKey : '', hasKey: !!config.apiKey, dataFile: progressFile(), testVideo: !!TEST_VIDEO, practiceLog: logFile, speech: speechAvailable }));
 
 // ---- background SDK process (native camera) --------------------------------------------
 let host = null;
@@ -126,6 +128,48 @@ ipcMain.handle('outloud:browserKey', () => (config.camera === 'browser' || nativ
 ipcMain.handle('outloud:nativeFailed', () => { nativeFailed = true; return true; });
 ipcMain.handle('outloud:sdk:restart', () => { if (host) host.postMessage({ kind: 'restart' }); return !!host; });
 app.on('before-quit', () => { if (host) { try { host.kill(); } catch { /* gone */ } } });
+
+// ---- Speak mode: the word check (src/listen.ps1) -----------------------------------------
+// Windows' own offline speech recognizer in a separate process. It starts only after the user
+// chose Speak and pressed the button that says so; "stop" lets go of the microphone.
+const TEST_AUDIO = process.env.OUTLOUD_TEST_AUDIO || ''; // development only: a WAV file instead of the microphone
+let ears = null;
+let earsWin = null;
+const speechAvailable = process.platform === 'win32';
+function toEarsWindow(msg) { if (earsWin && !earsWin.isDestroyed()) earsWin.webContents.send('outloud:words', msg); }
+function ensureEars() {
+  if (ears) return ears;
+  const ps = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const child = spawn(ps, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', path.join(ROOT, 'src', 'listen.ps1'), ...(TEST_AUDIO ? ['-Wav', TEST_AUDIO] : [])],
+    { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] });
+  ears = child;
+  let buf = '';
+  child.stdout.setEncoding('utf8');
+  child.stdout.on('data', (d) => {
+    buf += d;
+    let at;
+    while ((at = buf.indexOf('\n')) >= 0) {
+      const line = buf.slice(0, at).trim(); buf = buf.slice(at + 1);
+      if (!line) continue;
+      try { toEarsWindow(JSON.parse(line)); } catch { /* not ours */ }
+    }
+  });
+  child.stdin.on('error', () => {});
+  const gone = (why) => { if (ears !== child) return; ears = null; toEarsWindow({ k: 'error', name: 'Exited', message: String(why) }); };
+  child.on('error', (e) => gone(e.message));
+  child.on('exit', (code) => gone(code));
+  return child;
+}
+ipcMain.handle('outloud:words:start', (e, answers) => {
+  if (!speechAvailable || !answers || typeof answers !== 'object') return false;
+  earsWin = BrowserWindow.fromWebContents(e.sender);
+  // \uXXXX keeps the pipe plain ASCII, whatever code page PowerShell uses.
+  const line = JSON.stringify({ cmd: 'start', answers }).replace(/[\u0080-\uffff]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
+  ensureEars().stdin.write(line + '\n');
+  return true;
+});
+ipcMain.handle('outloud:words:stop', () => { if (ears) ears.stdin.write('{"cmd":"stop"}\n'); return true; });
+app.on('before-quit', () => { if (ears) { const c = ears; ears = null; try { c.kill(); } catch { /* gone */ } } });
 ipcMain.handle('outloud:decks', () => listDecks());
 ipcMain.handle('outloud:progress:load', () => {
   const file = progressFile();

@@ -2,7 +2,7 @@
   "name": "presage-outloud",
   "version": "1.0.0",
   "private": true,
-  "description": "Out Loud: hands-free flashcards that stay hidden until you say the answer. Built on the Presage SmartSpectra SDK (talking + expression detection, no microphone).",
+  "description": "Out Loud: hands-free flashcards that stay hidden until you say the answer. Built on the Presage SmartSpectra SDK (live lips, talking and expressions), with an optional offline word check.",
   "main": "main.js",
   "license": "MIT",
   "scripts": {
