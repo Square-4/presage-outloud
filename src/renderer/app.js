@@ -37,6 +37,7 @@ const app = { startGen: 0, stopping: null,
   screen: 'home',
   validation: null,
   lipTrace: [],
+  delays: [], lag: 0,
 };
 
 // ---- small helpers ---------------------------------------------------------------------
@@ -48,40 +49,55 @@ function setPreviewMode(mode) {
   }
 }
 
-// Mouth outline indices (MediaPipe face mesh) drawn brighter than the rest.
-const LIP_IDX = new Set([61, 146, 91, 181, 84, 17, 314, 405, 321, 375, 291, 185, 40, 39, 37, 0, 267, 269, 270, 409,
-  78, 95, 88, 178, 87, 14, 317, 402, 318, 324, 308, 191, 80, 81, 82, 13, 312, 311, 310, 415]);
+// Mouth outlines in drawing order (MediaPipe face mesh).
+const LIP_OUTER = [61, 146, 91, 181, 84, 17, 314, 405, 321, 375, 291, 409, 270, 269, 267, 0, 37, 39, 40, 185];
+const LIP_INNER = [78, 95, 88, 178, 87, 14, 317, 402, 318, 324, 308, 415, 310, 311, 312, 13, 82, 81, 80, 191];
+const LIP_IDX = new Set([...LIP_OUTER, ...LIP_INNER]);
+function bounds(pts, idx) {
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  const add = (p) => { if (!p) return; if (p.x < x0) x0 = p.x; if (p.x > x1) x1 = p.x; if (p.y < y0) y0 = p.y; if (p.y > y1) y1 = p.y; };
+  if (idx) for (const i of idx) add(pts[i]); else for (const p of pts) add(p);
+  return x1 > x0 && y1 > y0 ? { x0, y0, x1, y1 } : null;
+}
+function drawMouth(ctx, pts, at) {
+  const path = (idx) => { ctx.beginPath(); idx.forEach((i, k) => { const [x, y] = at(pts[i]); if (k) ctx.lineTo(x, y); else ctx.moveTo(x, y); }); ctx.closePath(); };
+  path(LIP_OUTER); ctx.fillStyle = 'rgba(255, 122, 89, 0.35)'; ctx.fill(); ctx.strokeStyle = '#ff7a59'; ctx.stroke();
+  path(LIP_INNER); ctx.fillStyle = '#0d0b12'; ctx.fill(); ctx.stroke();
+}
+// Left: the whole face as points. Right: the mouth, enlarged, so you can check the tracking.
 function drawPoints(canvasId) {
   const c = $(canvasId);
   if (!c || c.hidden || c.offsetParent === null) return;
+  const pts = fresh() ? app.points : null;
+  const usable = Array.isArray(pts) && pts.length >= 468;
+  // Only draw when a new set arrived: redrawing the same points costs the SDK processor time.
+  const key = usable ? pts : (app.source ? 'looking' : 'off');
+  if (app.drawn && app.drawn.canvas === canvasId && app.drawn.key === key) return;
+  app.drawn = { canvas: canvasId, key };
   const ctx = c.getContext('2d');
   const W = c.width, H = c.height;
   ctx.clearRect(0, 0, W, H);
-  const pts = fresh() ? app.points : null;
-  if (!Array.isArray(pts) || pts.length < 300) {
+  if (!usable) {
     ctx.fillStyle = '#6d6582'; ctx.font = '15px system-ui'; ctx.textAlign = 'center';
     ctx.save(); ctx.scale(-1, 1);
     ctx.fillText(app.source ? 'Looking for your face...' : 'Camera off', -W / 2, H / 2);
     ctx.restore();
     return;
   }
-  // Frame the face: centre it and scale it to fill most of the canvas, smoothed so small head
-  // movements don't make the picture jump. Works for pixel or 0-1 coordinates alike.
-  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-  for (const p of pts) { if (!p) continue; if (p.x < x0) x0 = p.x; if (p.x > x1) x1 = p.x; if (p.y < y0) y0 = p.y; if (p.y > y1) y1 = p.y; }
-  if (!(x1 > x0 && y1 > y0)) return;
-  const target = { cx: (x0 + x1) / 2, cy: (y0 + y1) / 2, s: Math.min((W * 0.62) / (x1 - x0), (H * 0.82) / (y1 - y0)) };
+  const f = bounds(pts), m = bounds(pts, LIP_OUTER);
+  if (!f || !m) return;
+  // The canvas is mirrored by CSS, so the face goes on the right here to appear on the left.
+  const target = { cx: (f.x0 + f.x1) / 2, cy: (f.y0 + f.y1) / 2, s: Math.min((W * 0.40) / (f.x1 - f.x0), (H * 0.84) / (f.y1 - f.y0)) };
   const v = app.view && app.view.canvas === canvasId ? app.view : (app.view = { canvas: canvasId, ...target });
-  for (const k of ['cx', 'cy', 's']) v[k] += (target[k] - v[k]) * 0.15;
-  const r0 = Math.max(1.3, Math.min(2.4, H / 200));
-  for (let i = 0; i < pts.length; i++) {
-    const p = pts[i];
-    if (!p) continue;
-    const lip = LIP_IDX.has(i);
-    ctx.fillStyle = lip ? '#ff7a59' : 'rgba(200, 190, 230, 0.7)';
-    const r = lip ? r0 * 1.8 : r0;
-    ctx.fillRect(W / 2 + (p.x - v.cx) * v.s - r / 2, H / 2 + (p.y - v.cy) * v.s - r / 2, r, r);
-  }
+  for (const k of ['cx', 'cy', 's']) v[k] += (target[k] - v[k]) * 0.3; // so the picture doesn't jump
+  const face = (p) => [W * 0.76 + (p.x - v.cx) * v.s, H / 2 + (p.y - v.cy) * v.s];
+  ctx.fillStyle = 'rgba(200, 190, 230, 0.7)';
+  for (let i = 0; i < 468; i++) { if (LIP_IDX.has(i) || !pts[i]) continue; const [x, y] = face(pts[i]); ctx.fillRect(x - 0.7, y - 0.7, 1.4, 1.4); }
+  ctx.lineWidth = 1; drawMouth(ctx, pts, face);
+  // Fixed scale (from the face size), so opening your mouth looks like opening.
+  const ms = v.s * 2.6, mx = (m.x0 + m.x1) / 2, my = (m.y0 + m.y1) / 2;
+  ctx.strokeStyle = 'rgba(200, 190, 230, 0.25)'; ctx.beginPath(); ctx.moveTo(W * 0.52, H * 0.1); ctx.lineTo(W * 0.52, H * 0.9); ctx.stroke();
+  ctx.lineWidth = 2.5; drawMouth(ctx, pts, (p) => [W * 0.26 + (p.x - mx) * ms, H / 2 + (p.y - my) * ms]);
 }
 
 function show(screen) {
@@ -109,6 +125,21 @@ function logTrace(m) {
     flag: (face.talking || []).map((x) => (x.detected ? 1 : 0)).join(''), happy: s.happy == null ? null : Math.round(s.happy), width: s.width == null ? null : +s.width.toFixed(3) });
 }
 
+// ---- capture time ----------------------------------------------------------------------
+// On a busy laptop the SDK's readings can arrive seconds late, and several at once. Cards are
+// judged by when the camera saw something, not when the reading arrived: the smallest delay of
+// the last 20 seconds is "on time", and anything above it is lag.
+function captureTime(sdkT) {
+  const arrived = nowS();
+  if (sdkT == null || app.config.testVideo) { app.lag = 0; return arrived; } // a test file has its own pace
+  const off = arrived - sdkT, slot = Math.floor(arrived / 2), d = app.delays;
+  if (!d.length || d[d.length - 1].slot !== slot) d.push({ slot, off }); else d[d.length - 1].off = Math.min(d[d.length - 1].off, off);
+  while (d.length && d[0].slot < slot - 10) d.shift();
+  const base = Math.min(...d.map((x) => x.off));
+  app.lag = off - base;
+  return sdkT + base;
+}
+
 function fresh() { return nowS() - app.lastMetricsWall < 1.0; }
 
 function liveSnapshot() {
@@ -130,6 +161,7 @@ function hintText() {
   const v = app.validation;
   if (!app.source) return '';
   if (!v) return 'Starting the camera...';
+  if (v.ok && app.lag > 1.2) return 'Your laptop is busy: tracking is ' + app.lag.toFixed(0) + ' s behind';
   if (v.ok) return fresh() && app.signal.face ? '' : 'Waiting for face measurements...';
   if (v.name === 'ChestNotVisible') return '';
   return HINTS[v.name] || v.hint || v.name;
@@ -168,7 +200,7 @@ async function startSource(kind, forceBrowser = false) {
   const src = kind === 'sim' ? new SimSource()
     : native ? new NativeSource(host, { lite: app.config.lite, width: app.config.width, height: app.config.height, testVideo: app.config.testVideo })
     : new LiveSource({ apiKey: browserKey, lite: app.config.lite, telemetry: app.config.telemetry, width: app.config.width, height: app.config.height });
-  app.points = null;
+  app.points = null; app.delays = []; app.lag = 0; app.maxLag = 0;
   setPreviewMode(native ? 'points' : 'video');
   app.source = src;
   // Events from a source that has since been replaced (it can still be shutting down) are ignored.
@@ -180,6 +212,7 @@ async function startSource(kind, forceBrowser = false) {
       if (app.config.practiceLog) logTrace(m);
       app.lastMetricsWall = nowS();
       if (calib.active) calib.sample();
+      studyStep(captureTime(app.signal.latestT));
     }
   });
   on('validation', (v) => { if (!app.validation || app.validation.name !== v.name) dlog({ ev: 'validation', name: v.name }); app.validation = v; });
@@ -392,7 +425,9 @@ function finishCalibration() {
     stopSource();
     // On a busy laptop the camera can deliver too few frames: say that, not "your face".
     const slow = app.fpsIn != null && +app.fpsIn < 12 && kindNow === 'live';
-    $('calib-say').textContent = r.problems.includes('face')
+    $('calib-say').textContent = r.problems.includes('moved')
+      ? 'Your lips were moving during the quiet part, so I could not learn the difference. Keep your mouth relaxed and closed for the first 4 seconds, then count.'
+      : r.problems.includes('face')
       ? (slow ? `${+app.fpsIn < 1 ? 'Almost no camera frames' : `Only about ${Math.round(+app.fpsIn)} camera frames a second`} reached SmartSpectra, so it kept losing your face. Close other apps and plug in the charger, then try again.`
         : 'I lost your face during calibration. Check the light and distance, then try again.')
       : "I couldn't see your lips move clearly. Sit a little closer with light on your face, and try again.";
@@ -445,7 +480,7 @@ function startStudy(mode) {
   study.free = !cards.length;
   if (study.free) cards = deck.cards.slice(0, SESSION_SIZE);
   study.deck = deck;
-  study.timers.forEach(clearTimeout); study.timers = [];
+  study.timers.forEach(clearTimeout); study.timers = []; study.pending = null;
   study.ended = false;
   if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
   study.queue = new SessionQueue(cards);
@@ -500,7 +535,7 @@ function setPrompt() {
   else p.textContent = '';
 }
 
-function onFlowEvent(ev) {
+function onFlowEvent(ev, byCamera = false) {
   const el = $('card');
   if (ev === 'armed') { el.classList.add('armed'); $('fog-label').textContent = 'Answering... stop when you are done'; setPrompt(); }
   if (ev === 'revealed') {
@@ -512,10 +547,14 @@ function onFlowEvent(ev) {
     $('ring-time').style.display = auto ? '' : 'none';
     setPrompt();
   }
-  if (ev === 'got' || ev === 'again') finishCard(ev === 'got');
+  if (ev === 'smiled') {
+    el.classList.remove('armed'); $('fog-label').textContent = 'Say it first';
+    $('prompt').innerHTML = 'That looked like a smile. <b>Say the answer</b> first.';
+  }
+  if (ev === 'got' || ev === 'again') finishCard(ev === 'got', byCamera);
 }
 
-async function finishCard(got) {
+async function finishCard(got, byCamera) {
   if (study.busy) return;
   study.busy = true;
   const card = study.queue.current;
@@ -524,32 +563,67 @@ async function finishCard(got) {
   el.classList.add(got ? 'got' : 'again');
   $('grade').hidden = true;
   $('prompt').textContent = '';
-  if (!study.free) {
-    app.progress = grade(app.progress, study.deck.id, card.id, got, Date.now());
-    host.saveProgress(app.progress).catch((e) => console.warn('save failed', e));
-  }
-  study.queue.answer(got, study.flow.spokenFirst);
-  study.timers.push(setTimeout(() => { el.classList.add(got ? 'leave-right' : 'leave-left'); }, 650));
-  study.timers.push(setTimeout(showCard, 1150));
+  // Out Loud knows that you answered, not what you said. A grin at a wrong answer can be taken
+  // back with N (or a missed smile with Y) until the card has left.
+  const spokenFirst = study.flow.spokenFirst;
+  study.pending = { got, commit() {
+    study.pending = null;
+    if (!study.free) {
+      app.progress = grade(app.progress, study.deck.id, card.id, this.got, Date.now());
+      host.saveProgress(app.progress).catch((e) => console.warn('save failed', e));
+    }
+    study.queue.answer(this.got, spokenFirst);
+  } };
+  if (byCamera) $('prompt').innerHTML = got ? 'Smiled by accident? <kbd>N</kbd> takes it back.' : 'Had it right? <kbd>Y</kbd> takes it back.';
+  const stay = byCamera ? 1500 : 650;
+  study.timers.push(setTimeout(() => {
+    const p = study.pending; if (!p) return;
+    p.commit(); $('prompt').textContent = '';
+    el.classList.add(p.got ? 'leave-right' : 'leave-left');
+  }, stay));
+  study.timers.push(setTimeout(showCard, stay + 500));
 }
 
-function studyTick(t, sig) {
+function changeGrade(got) {
+  const p = study.pending;
+  if (!p || p.got === got) return;
+  p.got = got;
+  study.grades.changed = (study.grades.changed || 0) + 1;
+  const el = $('card');
+  el.classList.remove('got', 'again'); el.classList.add(got ? 'got' : 'again');
+  $('stamp').textContent = got ? 'GOT IT' : 'AGAIN';
+  $('prompt').textContent = got ? 'Changed to "got it".' : 'Changed: this card comes back later.';
+}
+
+// One reading moves the card. Runs for every packet, in capture time.
+function studyStep(t) {
   const f = study.flow;
-  if (!f || study.busy) return;
-  if (app.mode === 'camera' && (f.state === 'ask' || f.state === 'speaking') && sig.speaking) {
+  if (app.screen !== 'study' || app.mode !== 'camera' || !f || study.busy) return;
+  // While "Your data" is open the round waits: no reveal or timeout behind the dialog.
+  if ($('privacy').open) { f.lastNow = nowS(); return; }
+  app.maxLag = Math.max(app.maxLag || 0, app.lag);
+  const sig = app.signal.snapshot();
+  if ((f.state === 'ask' || f.state === 'speaking') && sig.speaking) {
     study.speech.frames++; if (sig.byLips) study.speech.lips++; if (sig.byFlag) study.speech.flag++;
   }
-  const ev = app.mode === 'camera' ? f.tick(t, sig) : (f.lastNow = t, null);
+  const ev = f.tick(t, sig);
   // Show that the end of the answer was noticed, so nobody reaches for Space too soon.
   if (!ev && f.state === 'speaking') {
     const label = f.quiet > 0.25 ? 'Got it, revealing...' : 'Answering... stop when you are done';
     if ($('fog-label').textContent !== label) $('fog-label').textContent = label;
   }
-  if (ev === 'revealed') study.reveals.auto++;
+  if (ev === 'revealed') { study.reveals.auto++; f.revealedAt = f.lastNow = nowS(); } // the answer is visible from now on
   if (ev) dlog({ ev: 'card', what: ev, act: +sig.activity.toFixed(3), happy: sig.happy, width: sig.width && +sig.width.toFixed(3), lips: sig.byLips, flag: sig.byFlag });
   if (ev === 'got') study.grades.smile++;
   if (ev === 'again') study.grades.timeout++;
-  if (ev) onFlowEvent(ev);
+  if (ev) onFlowEvent(ev, true);
+}
+
+// The clock on screen: prompts and rings, 20 times a second.
+function studyTick(t) {
+  const f = study.flow;
+  if (!f || study.busy) return;
+  if (app.mode !== 'camera') f.lastNow = t;
   if (f.state === 'ask' && Math.floor(t - study.cardStart) === 15) setPrompt();
   if (f.state === 'revealed') {
     const total = f.o.gradeWindowS;
@@ -562,8 +636,9 @@ async function endStudy() {
   if (study.ended) return;
   study.ended = true;
   study.timers.forEach(clearTimeout); study.timers = [];
+  if (study.pending) study.pending.commit(); // a grade still on screen counts
   const s = study.queue.summary();
-  dlog({ ev: 'round', summary: s, speech: study.speech, reveals: study.reveals, grades: study.grades, counts: app.signal.counts, insights: app.insightPackets });
+  dlog({ ev: 'round', summary: s, speech: study.speech, reveals: study.reveals, grades: study.grades, counts: app.signal.counts, insights: app.insightPackets, maxLag: +(app.maxLag || 0).toFixed(2) });
   study.flow = null;
   // the camera goes off at the end of every round
   app.lastKind = app.source ? (app.source.kind === 'simulated' ? 'sim' : 'live') : null;
@@ -586,7 +661,7 @@ async function endStudy() {
     const p = document.createElement('p'); p.className = 'small muted';
     p.textContent = `How the camera did: ${rv.auto} of ${rv.auto + rv.manual} answers were revealed by your lips alone` +
       ` (${rv.manual} needed Space). While you answered, lip movement saw you speaking ${pct(sp.lips, sp.frames)} of the time` +
-      ` and the SDK's talking flag ${pct(sp.flag, sp.frames)}. Grades: ${gr.smile} by smile, ${gr.timeout} by timeout, ${gr.keys} by key.`;
+      ` and the SDK's talking flag ${pct(sp.flag, sp.frames)}. Grades: ${gr.smile} by smile, ${gr.timeout} by timeout, ${gr.keys} by key${gr.changed ? `, ${gr.changed} changed by you` : ''}.`;
     list.appendChild(p);
   }
   if (study.free) {
@@ -656,7 +731,7 @@ function renderMeters(t, sig) {
       `HAPPY         ${sig.happy == null ? '-' : sig.happy.toFixed(0)} / smile ≥ ${o.smileHappy.toFixed(0)}`,
       `talking flag  ${sig.talking}   speaking ${sig.speaking}   smiling ${sig.smiling}`,
       `flow          ${study.flow ? study.flow.state : '-'}`,
-      app.source && app.source.camera ? `camera        ${app.source.camera.width}x${app.source.camera.height} @ ${app.source.camera.fps} fps · SDK took ${app.fpsIn || '-'}/s, dropped ${app.dropIn || '-'}/s` : '',
+      app.source && app.source.camera ? `camera        ${app.source.camera.width}x${app.source.camera.height} @ ${app.source.camera.fps} fps · SDK took ${app.fpsIn || '-'}/s, dropped ${app.dropIn || '-'}/s · lag ${app.lag.toFixed(1)} s` : '',
       app.calibration ? `calib         ${JSON.stringify(app.calibration.stats, (k, v) => typeof v === 'number' ? +v.toFixed(3) : v)}` : '',
     ].join('\n');
   }
@@ -711,14 +786,14 @@ function logicTick() {
       talking: sig.talking, happy: sig.happy == null ? null : +sig.happy.toFixed(0), width: sig.width == null ? null : +sig.width.toFixed(3), counts: app.signal.counts });
   }
   if (app.screen === 'calib') calibTick();
-  // While "Your data" is open the round waits: no reveal or timeout behind the dialog.
-  if (app.screen === 'study' && !$('privacy').open) studyTick(t, sig);
-  else if (app.screen === 'study' && study.flow) study.flow.lastNow = t;
+  if (app.screen === 'study' && !$('privacy').open) studyTick(t);
 }
 
+let lastDraw = 0;
 function loop() {
   const t = nowS();
-  if (app.screen === 'calib' || app.screen === 'study') renderMeters(t, liveSnapshot());
+  // 15 redraws a second are plenty for the meters and leave the processor to the SDK.
+  if ((app.screen === 'calib' || app.screen === 'study') && t - lastDraw > 0.065) { lastDraw = t; renderMeters(t, liveSnapshot()); }
   requestAnimationFrame(loop);
 }
 
@@ -744,6 +819,8 @@ window.addEventListener('keydown', (e) => {
   }
   if (app.screen !== 'study' || !study.flow || study.busy) {
     if (app.screen === 'study' && k === 'escape') endStudy();
+    else if (app.screen === 'study' && study.pending && ['y', 'arrowright', 'enter'].includes(k)) changeGrade(true);
+    else if (app.screen === 'study' && study.pending && ['n', 'arrowleft', 'backspace'].includes(k)) changeGrade(false);
     return;
   }
   const f = study.flow;

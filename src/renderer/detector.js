@@ -102,6 +102,7 @@ class SignalState {
     this.lastExprT = -Infinity;
     this.latestT = null;        // newest SDK timestamp seen (seconds)
     this.face = false;          // a usable landmark set arrived recently
+    this.lastFaceT = -Infinity;
     this.counts = { landmarks: 0, talking: 0, expressions: 0, packets: 0 };
   }
 
@@ -122,6 +123,7 @@ class SignalState {
       if (!f) { this.face = false; continue; }
       this.counts.landmarks++;
       this.face = true;
+      this.lastFaceT = t;
       const last = this.samples[this.samples.length - 1];
       const dt = last ? t - last.t : Infinity;
       const keep = dt > 0 && dt < 1 ? Math.exp(-dt / this.opts.lipSmoothS) : 0;
@@ -149,6 +151,8 @@ class SignalState {
       this.lastExprT = t;
       used = true;
     }
+    // Other signals can keep arriving after the face points stop: don't trust an old face.
+    if (this.latestT != null && this.latestT - this.lastFaceT > 1) this.face = false;
     if (used) this._recompute();
     return used;
   }
@@ -215,6 +219,8 @@ const PHASES = Object.freeze([
   { id: 'smile', seconds: 3, say: 'Now give the camera a real smile.' },
 ]);
 
+const MOVED_WHILE_QUIET = 0.08; // eye-distances per second; a relaxed mouth measured 0.02-0.05
+
 class Calibration {
   constructor() { this.data = { quiet: [], speak: [], smile: [] }; }
 
@@ -239,6 +245,10 @@ class Calibration {
       // part of the way from quiet to speaking, always clear of the quiet noise floor
       out.thresholds.lipsCalibrated = true;
       out.thresholds.speakActivity = Math.max(quietAct * 1.4, quietAct + 0.3 * (speakAct - quietAct));
+    } else if (quietAct > MOVED_WHILE_QUIET) {
+      // the lips were as busy in the quiet part as while counting: nothing to learn from
+      out.ok = false;
+      out.problems.push('moved');
     } else if (talkRate < 0.3) {
       out.ok = false;
       out.problems.push('lips');
@@ -277,6 +287,7 @@ class Calibration {
 // One card's journey: ask -> speaking -> revealed -> got/again.
 // Times are wall-clock seconds supplied by the caller; signals are booleans.
 const FLOW = Object.freeze({
+  cleanSpeechS: 0.9,     // lip movement this long before a smile shows is an answer, then a grin
   speakToArmS: 0.4,      // this much speaking before we treat it as an answer
   quietToRevealS: 0.9,   // then this much quiet reveals the answer
   // The lips and the SDK's talking flag are two witnesses. When only one still says "talking",
@@ -284,6 +295,8 @@ const FLOW = Object.freeze({
   // couple of seconds instead of hiding it until you press Space.
   flagOnlyRate: 0.4,     // lips still, flag on
   lipsOnlyRate: 0.25,    // lips moving, flag off (only if the flag did fire for this answer)
+  smileHint: 20,         // HAPPY at or above this (0-100): the mouth is smiling, not answering
+  clearShare: 1.5,       // an answer has to reach this many times the speaking threshold once
   peakShare: 0.35,       // lips count as still below this share of this answer's own peak
   gradeWindowS: 6,       // smile within this long after the reveal, or it comes back later
   smileHoldS: 0.45,      // a smile has to last this long
@@ -299,11 +312,13 @@ class CardFlow {
     this.spokenFirst = false;
     this.lastSpeech = null;
     this.quiet = 0;              // seconds of quiet since the last clear speech
+    this.cleanSpeech = 0;        // seconds of lip movement before any smile showed
     this.peak = 0;               // strongest lip movement in this answer
     this.flagSeen = false;       // did the talking flag fire during this answer?
     this.flagStale = true;       // flag still on from before this card: not an answer yet
     this.revealedAt = null;
     this.smileSince = null;
+    this.smileFresh = false;     // a smile only counts if it began after the reveal
     this.gradeClock = 0;         // seconds of the grade window used (pauses when the face is lost)
     this.result = null;
     this.lastNow = now;
@@ -311,12 +326,16 @@ class CardFlow {
 
   // Returns an event name when something changed: 'armed' | 'revealed' | 'got' | 'again'.
   tick(now, sig) {
-    const dt = Math.max(0, Math.min(0.5, now - this.lastNow));
+    if (now < this.lastNow) return null; // measured before this card (or this answer) appeared
+    const dt = Math.min(0.5, now - this.lastNow);
     this.lastNow = now;
     let speaking = !!(sig && sig.speaking);
     if (sig && sig.lipsCalibrated) {
       if (!sig.byFlag) this.flagStale = false;
       if (this.state === 'ask' && this.flagStale && !sig.byLips) speaking = false;
+      // A smile moves the lips as much as a word does. Smiling lips don't count as an answer
+      // unless the talking flag agrees that you are speaking.
+      if (this.state === 'ask' && sig.happy != null && sig.happy >= this.o.smileHint && !sig.talking) { speaking = false; this.spoke = 0; }
     }
     const smiling = !!(sig && sig.smiling);
     const face = !(sig && sig.face === false);
@@ -326,20 +345,29 @@ class CardFlow {
       // stray blips (a cough, a lip lick) must not add up over a long think
       else if (this.lastSpeech != null && now - this.lastSpeech > 1.5) this.spoke = 0;
       this.track(sig, speaking);
-      if (this.spoke >= this.o.speakToArmS) { this.quiet = 0; this.state = 'speaking'; return 'armed'; }
+      // Small fidgets hover just over the threshold; an answer clearly passes it, or the flag fires.
+      const clear = !sig || !sig.lipsCalibrated || this.flagSeen || this.peak >= this.o.clearShare * sig.speakActivity;
+      if (clear && this.spoke >= this.o.speakToArmS) { this.cleanSpeech = this.spoke; this.quiet = 0; this.state = 'speaking'; return 'armed'; }
       return null;
     }
     if (this.state === 'speaking') {
       if (speaking) { this.spoke += dt; this.lastSpeech = now; }
       const rate = this.track(sig, speaking);
       this.quiet = rate === 0 ? 0 : this.quiet + dt * rate;
+      if (sig && sig.lipsCalibrated && !this.flagSeen && sig.happy != null && sig.happy >= this.o.smileHint && this.cleanSpeech < this.o.cleanSpeechS) {
+        // It began as lip movement and turned out to be a smile: back to waiting for an answer.
+        this.state = 'ask'; this.spoke = 0; this.quiet = 0; this.cleanSpeech = 0;
+        return 'smiled';
+      }
+      if (speaking) this.cleanSpeech += dt;
       if (this.quiet >= this.o.quietToRevealS) { this.spokenFirst = true; return this.reveal(now); }
       return null;
     }
     if (this.state === 'revealed') {
       if (face) this.gradeClock += dt;
       const sinceReveal = now - this.revealedAt;
-      if (smiling && sinceReveal >= this.o.smileGraceS) {
+      if (!smiling) this.smileFresh = true;
+      if (smiling && this.smileFresh && sinceReveal >= this.o.smileGraceS) {
         if (this.smileSince == null) this.smileSince = now;
         if (now - this.smileSince >= this.o.smileHoldS) return this.grade(true);
       } else {
@@ -357,7 +385,7 @@ class CardFlow {
     // Without a personal lip threshold (or in tests) there is one combined signal.
     if (!sig || !sig.lipsCalibrated) return speaking ? 0 : 1;
     this.peak = Math.max(this.peak, sig.activity);
-    if (sig.talking) this.flagSeen = true;
+    if (sig.talking || (sig.byFlag && !this.flagStale)) this.flagSeen = true; // byFlag also catches a single blink
     const lips = sig.activity >= Math.max(sig.speakActivity, this.o.peakShare * this.peak);
     const flag = !!sig.talking;
     if (lips) return flag || !this.flagSeen ? 0 : this.o.lipsOnlyRate;
@@ -370,6 +398,8 @@ class CardFlow {
     this.revealedAt = now;
     this.gradeClock = 0;
     this.smileSince = null;
+    this.smileFresh = false;
+    this.lastNow = Math.max(this.lastNow, now);
     return 'revealed';
   }
 

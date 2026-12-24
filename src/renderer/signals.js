@@ -9,6 +9,8 @@
 
 'use strict';
 
+const { LM } = require('./detector');
+
 class Emitter {
   constructor() { this.handlers = {}; }
   on(ev, fn) { (this.handlers[ev] = this.handlers[ev] || []).push(fn); return this; }
@@ -168,8 +170,10 @@ class SimSource extends Emitter {
     const width = (this.smile ? 0.62 : 0.52) * eye;
     const cy = 0.62;
     pts[33] = eyeL; pts[263] = eyeR;
-    pts[13] = { x: 0.5, y: cy - (gap * eye) / 2 };
-    pts[14] = { x: 0.5, y: cy + (gap * eye) / 2 };
+    for (const [u, d] of LM.LIP_PAIRS) {
+      pts[u] = { x: 0.5, y: cy - (gap * eye) / 2 };
+      pts[d] = { x: 0.5, y: cy + (gap * eye) / 2 };
+    }
     pts[61] = { x: 0.5 - width / 2, y: cy };
     pts[291] = { x: 0.5 + width / 2, y: cy };
     for (let i = 0; i < 468; i++) if (!pts[i]) pts[i] = { x: 0.5, y: 0.5 };

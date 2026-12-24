@@ -175,3 +175,48 @@ test('one noisy landmark set does not read as speaking', () => {
   for (let k = 0; k < 30; k++) s.ingest(packet(k / 30, 1, () => (k === 20 ? 0.05 : 0.01)));
   assert.equal(s.byLips, false);
 });
+
+const smile = (activity, happy) => ({ ...two(activity, false), happy, smiling: happy >= 30 });
+
+test('smiling alone never opens a card, even with a wide smile', () => {
+  const f = new CardFlow();
+  f.begin(0);
+  // measured on a real webcam: the lips move for a moment before HAPPY catches up
+  const events = [...run(f, 0, 0.3, smile(0.35, 0)), ...run(f, 0.3, 2, smile(0.3, 85)), ...run(f, 2, 6, smile(0.02, 60))];
+  assert.ok(!events.some((e) => e[0] === 'revealed'), JSON.stringify(events));
+  const late = new CardFlow();
+  late.begin(0);
+  const e2 = [...run(late, 0, 0.6, smile(0.35, 0)), ...run(late, 0.6, 1, smile(0.3, 85)), ...run(late, 1, 6, smile(0.02, 60))];
+  assert.deepEqual(e2.map((e) => e[0]), ['armed', 'smiled']);
+});
+
+test('an answer followed by a grin still opens the card', () => {
+  const f = new CardFlow();
+  f.begin(0);
+  run(f, 0, 1.5, smile(0.3, 0));
+  assert.equal(run(f, 1.5, 4, smile(0.02, 80))[0][0], 'revealed');
+});
+
+test('a smile from before the reveal does not grade the card; a new one does', () => {
+  const f = new CardFlow();
+  f.begin(0);
+  f.reveal(1);
+  assert.deepEqual(run(f, 1, 3, smile(0.02, 80)), []);
+  run(f, 3, 3.5, smile(0.02, 0));
+  assert.equal(run(f, 3.5, 5, smile(0.02, 80))[0][0], 'got');
+});
+
+test('readings taken before the card appeared are ignored', () => {
+  const f = new CardFlow();
+  f.begin(10);
+  assert.deepEqual(run(f, 5, 10, two(0.3, true)), []);
+  assert.equal(f.spoke, 0);
+});
+
+test('calibration refuses when the lips moved during the quiet part', () => {
+  const s = new SignalState(), c = new Calibration();
+  for (let t = 0; t < 9; t += 0.1) { s.ingest(packet(t, 3, speechGap, { talking: t > 4 })); c.add(t < 4 ? 'quiet' : 'speak', s.snapshot()); }
+  const r = c.result();
+  assert.equal(r.ok, false);
+  assert.ok(r.problems.includes('moved'), JSON.stringify(r));
+});

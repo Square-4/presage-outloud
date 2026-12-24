@@ -124,11 +124,13 @@ canvas.points[hidden], video[hidden] { display: none; }
   background-size: 100% 20px, auto; background-repeat: no-repeat, repeat; background-position: 0 0, 0 20px; }
 .answer-text { font: 24px/36px var(--serif); color: #2b4a7a; transition: filter 600ms ease, opacity 600ms ease; }
 .fog { position: absolute; inset: 6px 0 0; border-radius: 10px; display: flex; align-items: center; justify-content: center;
-  background: rgba(247, 242, 231, 0.55); backdrop-filter: blur(9px); transition: opacity 650ms ease, backdrop-filter 650ms ease; }
+  background: rgba(247, 242, 231, 0.55); transition: opacity 650ms ease; }
 .fog span { font: 600 15px var(--sans); letter-spacing: 0.4px; color: #5b5266; padding: 8px 16px; border-radius: 999px; background: rgba(255, 255, 255, 0.75); border: 1px dashed #b5aac2; }
 .card.armed .fog span { color: #8a2f17; border-style: solid; border-color: var(--say); animation: pulse 0.9s ease-in-out infinite; }
-.card.revealed .fog { opacity: 0; backdrop-filter: blur(0); pointer-events: none; }
-.card .answer-text { filter: blur(6px); opacity: 0.6; }
+.card.revealed .fog { opacity: 0; pointer-events: none; }
+/* The text itself is blurred once. A live backdrop blur made the graphics chip redo it on every
+   frame, which slowed the SDK on small laptops. */
+.card .answer-text { filter: blur(11px); opacity: 0.45; }
 .card.revealed .answer-text { filter: none; opacity: 1; }
 .stamp { position: absolute; right: 26px; bottom: 22px; font: 800 22px var(--sans); letter-spacing: 2px; padding: 6px 14px; border: 3px solid; border-radius: 8px; transform: rotate(-8deg) scale(1.6); opacity: 0; transition: all 240ms ease; }
 .card.got .stamp { opacity: 1; transform: rotate(-8deg) scale(1); color: var(--got); }

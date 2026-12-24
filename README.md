@@ -29,6 +29,9 @@ the SDK's face points, never the picture.*
   effect* ([MacLeod et al., 2010](https://uwaterloo.ca/memory-attention-cognition-lab/sites/default/files/uploads/files/jeplmc10-2.pdf)).
   Mouthing helped in that study too, which is why silent mouthing counts.
 - **The safe failure.** If the camera misses a smile, the worst case is that you see a card one extra time.
+- **What it can't know.** Out Loud sees that you answered, not what you said, so you are the judge, as with paper
+  flashcards. Smiling alone doesn't open a card, a smile only counts if it starts after the reveal, and for a moment
+  after each grade `N` takes back a smile you didn't mean (or `Y` a missed one).
 
 ## How it uses SmartSpectra
 
@@ -36,7 +39,7 @@ the SDK's face points, never the picture.*
 |---|---|
 | `face.landmarks` | Each set is reduced at once to two numbers: inner-lip gap (averaged over five point pairs) and mouth width (in eye-distance units, so distance to the camera doesn't matter). Lip **movement** per second says "speaking". The points are then dropped. |
 | `face.talking` | Also counts as speaking. Either signal is enough to start an answer; if only one of them still says "talking" after you stop, the answer opens a little later instead of staying hidden. |
-| `face.expression` (HAPPY) | A HAPPY score above your personal threshold, held for 0.45 s, grades the card "got it". |
+| `face.expression` (HAPPY) | A HAPPY score above your personal threshold, held for 0.45 s, grades the card "got it". While the answer is hidden it does the opposite job: lip movement that turns out to be a smile is not an answer. |
 | validation status | Shown on the preview as plain hints ("More light on your face, please"). |
 
 Only `FACE_LANDMARKS`, `TALKING` and `EXPRESSIONS` are requested (`src/sdk-host.js`). No pulse, breathing or HRV.
@@ -46,7 +49,7 @@ Telemetry is off (`enableTelemetry: false`).
 
 The SDK runs in its own background process (`src/sdk-host.js`, an Electron `utilityProcess`) and **opens the webcam
 itself** (`useCamera`). Frames go from the camera straight into the SDK; the app window never receives video. What the
-window gets is the decoded face metrics, and its preview draws the 468 face points the SDK found (lips in orange), not
+window gets is the decoded face metrics, and its preview draws the 468 face points the SDK found (with the mouth outlined and enlarged), not
 your picture. The API key stays in the main and background processes; the window only gets it if the app has to
 fall back to the window camera.
 
@@ -63,6 +66,8 @@ Other things learned by testing on that laptop:
 - The SDK re-checks usage credits with Presage during a session. On a slow, jittery connection this can end a session
   with `NetworkError`; Out Loud restarts after that, at most twice. After `SustainedLowFrameRate` it does **not**
   restart on its own, as Presage's docs ask, and tells you why instead.
+- On a busy laptop, readings can reach the window seconds late and several at once. Cards are judged by when the
+  camera saw something, not when the reading arrived, and the preview says so when tracking falls behind.
 - Lip movement per second shrinks when fewer frames arrive, so the window stretches to hold at least four face sets,
   and calibration relies on the speaking/quiet ratio (it stayed above 2x even at 4 frames a second on a recorded
   speaker) rather than a fixed margin.
