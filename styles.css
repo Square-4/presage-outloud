@@ -171,3 +171,6 @@ dialog::backdrop { background: rgba(5, 4, 8, 0.7); }
   .home-grid, .calib, .study { grid-template-columns: 1fr; }
   .hero h1 { font-size: 32px; }
 }
+
+.no-mic { border-left: 3px solid var(--say); padding: 6px 12px; margin: 0 0 10px; }
+.power-note { color: #ffd9a8; margin: 8px 0 0; }

@@ -41,7 +41,7 @@ function readEnv(file) {
 }
 
 const env = { ...readEnv(path.join(ROOT, '.env')) };
-for (const k of ['PRESAGE_API_KEY', 'TELEMETRY', 'LITE', 'CAMERA_WIDTH', 'CAMERA_HEIGHT', 'SIMULATE', 'CAMERA']) {
+for (const k of ['PRESAGE_API_KEY', 'TELEMETRY', 'LITE', 'CAMERA_WIDTH', 'CAMERA_HEIGHT', 'SIMULATE', 'CAMERA', 'PRACTICE_LOG']) {
   if (process.env[k] != null && process.env[k] !== '') env[k] = process.env[k];
 }
 const yes = (v) => /^(1|true|yes|on)$/i.test(String(v || '').trim());
@@ -60,6 +60,20 @@ const config = {
 // Development only: a video file stands in for the webcam in the native path.
 const TEST_VIDEO = process.env.OUTLOUD_TEST_VIDEO || '';
 
+// Practice log (PRACTICE_LOG=1 in .env, or npm run practice): one numbers-only file per run in
+// logs/, the newest 20 kept. Off by default. OUTLOUD_DEBUG_FILE=<path> picks the file instead.
+const LOG_DIR = path.join(ROOT, 'logs');
+let logFile = process.env.OUTLOUD_DEBUG_FILE || '';
+if (!logFile && yes(env.PRACTICE_LOG) && process.env.OUTLOUD_SMOKE !== '1') {
+  try {
+    fs.mkdirSync(LOG_DIR, { recursive: true });
+    for (const f of fs.readdirSync(LOG_DIR).filter((x) => /^round-.*\.log$/.test(x)).sort().slice(0, -19)) fs.unlinkSync(path.join(LOG_DIR, f));
+    const d = new Date(), z = (n) => String(n).padStart(2, '0');
+    logFile = path.join(LOG_DIR, `round-${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())}-${z(d.getHours())}${z(d.getMinutes())}${z(d.getSeconds())}.log`);
+    fs.writeFileSync(logFile, '[outloud] ' + JSON.stringify({ t: 0, ev: 'run', at: d.toISOString(), width: config.width, height: config.height, lite: config.lite, camera: config.camera }) + '\n');
+  } catch (e) { console.warn('[outloud] could not write the practice log:', e.message); logFile = ''; }
+}
+
 function progressFile() { return path.join(app.getPath('userData'), 'progress.json'); }
 
 function listDecks() {
@@ -70,7 +84,7 @@ function listDecks() {
 
 // The window gets the settings but not the key itself, except in the browser-camera
 // fallback, where the window-side SDK needs it.
-ipcMain.handle('outloud:config', () => ({ ...config, apiKey: config.camera === 'browser' ? config.apiKey : '', hasKey: !!config.apiKey, dataFile: progressFile(), testVideo: !!TEST_VIDEO, practiceLog: !!process.env.OUTLOUD_DEBUG_FILE }));
+ipcMain.handle('outloud:config', () => ({ ...config, apiKey: config.camera === 'browser' ? config.apiKey : '', hasKey: !!config.apiKey, dataFile: progressFile(), testVideo: !!TEST_VIDEO, practiceLog: logFile }));
 
 // ---- background SDK process (native camera) --------------------------------------------
 let host = null;
@@ -142,13 +156,13 @@ ipcMain.handle('outloud:progress:delete', () => {
 });
 ipcMain.handle('outloud:openDecks', () => shell.openPath(DECKS_DIR));
 // OUTLOUD_DEBUG=1 prints numbers-only diagnostics (thresholds, counts, error names) to the
-// terminal for tuning. Nothing is written to disk and no images or landmarks are included.
+// terminal for tuning, without images or landmarks.
 // OUTLOUD_DEBUG_FILE=<path> appends the same lines to that file instead (Electron on Windows
 // often has no console attached). Only for tuning; delete the file afterwards.
 ipcMain.on('outloud:log', (_e, obj) => {
   let line;
   try { line = '[outloud] ' + JSON.stringify(obj); } catch { return; }
-  if (process.env.OUTLOUD_DEBUG_FILE) { try { fs.appendFileSync(process.env.OUTLOUD_DEBUG_FILE, line + '\n'); } catch { /* ignore */ } }
+  if (logFile) { try { fs.appendFileSync(logFile, line + '\n'); } catch { /* ignore */ } }
   else if (process.env.OUTLOUD_DEBUG === '1') console.log(line);
 });
 

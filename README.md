@@ -116,11 +116,19 @@ You need [Node.js 22.12+](https://nodejs.org) (Electron 43 requires it) and a we
 
 `Space` reveal · `Y`, `→` or `Enter` got it · `N`, `←` or `Backspace` again · `D` live numbers · `Esc` end the round
 
-### Practice mode
+### Slow laptop, late readings
 
-`npm run practice` runs the same app and also writes `practice.log` in the app folder: lip-gap, smile and frame-rate
-numbers, and when each card opened. No images and no face points. It is for tuning; it is git-ignored, replaced on
-every run, and you can delete it any time. `npm start` never writes it.
+The face model is heavy: on the 2-core laptop this was built on it takes about 75 ms of processor time per frame, or
+1.7 cores at 22 frames a second. When the computer can't keep up, readings arrive late or thin out. Calibration and
+cards go by the time the camera saw something, not when the reading arrived. If tracking falls behind or loses your
+face, the card says so, and `Space` always shows the answer. If calibration can't read you, you can carry on with
+standard settings. What helps most: charger in, browser closed, light on your face.
+
+### Practice log
+
+`npm run practice` (or `PRACTICE_LOG=1` in `.env`) runs the same app and also writes a numbers-only file per run to
+`logs/`: lip movement, smile score, frame rate, and when each card opened. No images and no face points. It is off by
+default, git-ignored, keeps the newest 20 runs, and you can delete the folder any time.
 
 ### Settings (`.env`)
 
@@ -128,7 +136,8 @@ every run, and you can delete it any time. `npm start` never writes it.
 |---|---|---|
 | `PRESAGE_API_KEY` | (empty) | required for live signals |
 | `TELEMETRY` | `off` | `on` shares SDK session summaries with Presage |
-| `LITE` | `0` | `1` skips the expression model and reads smiles from mouth width (for slower laptops) |
+| `LITE` | `0` | `1` skips the expression model and reads smiles from mouth width (if that metric isn't available to you; it barely saves processor time) |
+| `PRACTICE_LOG` | `0` | `1` writes a numbers-only log of each run to `logs/` |
 | `CAMERA_WIDTH` / `CAMERA_HEIGHT` | `640` / `480` | camera size handed to the SDK; try `1280` / `720` if face measurements are weak |
 | `CAMERA` | `native` | `browser` makes the window open the camera and stream frames to the SDK (slower; used automatically if the native camera fails) |
 | `SIMULATE` | `0` | `1` also shows the simulator button |

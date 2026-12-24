@@ -28,7 +28,7 @@
         through the Presage SmartSpectra SDK, reveals the answer when you finish, and reads the smile you make
         when you were right. No microphone, no typing, no clicking.</p>
       <ol class="how">
-        <li><b>Say it.</b> The answer is fogged. Speak or mouth your answer.</li>
+        <li><b>Say it.</b> The answer is fogged. Speak or mouth it with clear lip movements: Out Loud watches, it can't hear.</li>
         <li><b>See it.</b> Stop talking and the fog clears.</li>
         <li><b>Smile if you got it.</b> No smile in six seconds and the card comes back later.</li>
       </ol>
@@ -62,6 +62,7 @@
           <button id="btn-sim" class="secondary" type="button" hidden>Try with simulated signals</button>
           <button id="btn-keys" class="ghost" type="button">Study with keys only (no camera)</button>
         </div>
+        <p class="small power-note" id="power-note" hidden><b>You are on battery.</b> Plug in the charger and close your browser first: lip tracking needs the laptop at full speed.</p>
         <p class="small muted" id="consent-note"></p>
       </div>
     </section>
@@ -78,6 +79,7 @@
       </div>
       <div class="calib-side">
         <h2>Twelve seconds to learn your face</h2>
+        <p class="no-mic"><b>I watch your lips. I don't listen.</b> There is no microphone, so what counts is moving your mouth clearly.</p>
         <p class="muted">Everyone's lips move differently. Out Loud measures yours once, keeps the three
           thresholds in memory and forgets them when you close the app.</p>
         <ol class="phases" id="phases"></ol>
@@ -103,7 +105,7 @@
           <div class="card-q" id="card-q"></div>
           <div class="card-a" id="card-a">
             <div class="answer-text" id="card-answer"></div>
-            <div class="fog" id="fog"><span id="fog-label">Say it first</span></div>
+            <div class="fog" id="fog"><span id="fog-label">Say or mouth it: I'm watching your lips</span></div>
           </div>
           <div class="stamp" id="stamp"></div>
         </article>
@@ -127,7 +129,7 @@
         </div>
         <div class="sig">
           <div class="sig-row"><span>Lips moving</span><canvas id="study-lips" width="220" height="40"></canvas></div>
-          <div class="sig-row"><span>SDK talking flag</span><span class="dot" id="dot-talk"></span></div>
+          <div class="sig-row"><span>Talking (seen, not heard)</span><span class="dot" id="dot-talk"></span></div>
           <div class="sig-row"><span>Smile</span><div class="bar"><div id="study-smile"></div></div></div>
           <div class="sig-row small muted" id="sig-source">Signals: none</div>
         </div>

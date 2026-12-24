@@ -215,9 +215,13 @@ function quantile(values, q) {
 // Calibration: three short phases (quiet, count aloud, smile) give personal thresholds.
 const PHASES = Object.freeze([
   { id: 'quiet', seconds: 4, say: 'Look at the screen, mouth relaxed and closed.' },
-  { id: 'speak', seconds: 5, say: 'Count out loud from one to ten. Mouthing it silently works too.' },
+  { id: 'speak', seconds: 5, say: 'Count from one to ten with clear lip movements. I watch, I don\'t listen: sound makes no difference.' },
   { id: 'smile', seconds: 3, say: 'Now give the camera a real smile.' },
 ]);
+
+// When calibration can't tell quiet from speaking, these work for most faces: relaxed mouths
+// measured 0.02-0.05 and speech 0.14-0.4 on two different people.
+const STANDARD = Object.freeze({ lipsCalibrated: true, speakActivity: 0.07, smileHappy: 35 });
 
 const MOVED_WHILE_QUIET = 0.08; // eye-distances per second; a relaxed mouth measured 0.02-0.05
 
@@ -229,7 +233,7 @@ class Calibration {
   result() {
     const q = this.data.quiet, s = this.data.speak, m = this.data.smile;
     const out = { ok: true, problems: [], thresholds: {}, stats: {} };
-    if (q.length < 10 || s.length < 10) {
+    if (q.length < 6 || s.length < 6) {
       out.ok = false;
       out.problems.push('face');
       return out;
@@ -422,4 +426,4 @@ class CardFlow {
   }
 }
 
-module.exports = { LM, DEFAULTS, FLOW, PHASES, SignalState, Calibration, CardFlow, mouthFeatures, happyOf, tsSeconds, median, quantile };
+module.exports = { STANDARD, LM, DEFAULTS, FLOW, PHASES, SignalState, Calibration, CardFlow, mouthFeatures, happyOf, tsSeconds, median, quantile };

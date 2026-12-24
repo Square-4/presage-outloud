@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert');
-const { SignalState, Calibration, CardFlow, mouthFeatures, LM, FLOW } = require('../src/renderer/detector');
+const { STANDARD, SignalState, Calibration, CardFlow, mouthFeatures, LM, FLOW } = require('../src/renderer/detector');
 
 // synthetic landmark set: eye distance 0.16, lip gap and mouth width in eye-distance units
 function points(gap, width = 0.5) {
@@ -219,4 +219,21 @@ test('calibration refuses when the lips moved during the quiet part', () => {
   const r = c.result();
   assert.equal(r.ok, false);
   assert.ok(r.problems.includes('moved'), JSON.stringify(r));
+});
+
+test('standard settings (after a failed calibration) separate a still mouth from speech', () => {
+  const s = new SignalState();
+  s.setThresholds(STANDARD);
+  for (let t = 0; t < 3; t += 0.1) s.ingest(packet(t, 3, () => 0.02, { talking: false }));
+  assert.equal(s.snapshot().byLips, false);
+  let seen = false;
+  for (let t = 3; t < 6; t += 0.1) { s.ingest(packet(t, 3, speechGap, { talking: false })); seen = seen || s.snapshot().byLips; }
+  assert.equal(seen, true);
+});
+
+test('calibration still works at five readings a second', () => {
+  const s = new SignalState(), c = new Calibration();
+  for (let t = 0; t < 9; t += 0.2) { s.ingest(packet(t, 1, t > 4 ? speechGap : () => 0.02, { talking: t > 4 })); c.add(t < 4 ? 'quiet' : 'speak', s.snapshot()); }
+  const r = c.result();
+  assert.ok(!r.problems.includes('lips') && !r.problems.includes('moved') && !r.problems.includes('face'), JSON.stringify(r));
 });

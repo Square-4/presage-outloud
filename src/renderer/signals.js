@@ -184,25 +184,30 @@ class SimSource extends Emitter {
     this.emit('status', 'starting');
     const t0 = performance.now();
     let frame = 0;
+    // Browser preview only: #fps=8&lag=3 imitates a slow laptop (few readings, seconds late).
+    const q = typeof location === 'object' ? new URLSearchParams(location.hash.slice(1)) : new URLSearchParams();
+    const fps = Number(q.get('fps')) || 30, lag = Number(q.get('lag')) || 0;
     setTimeout(() => this.emit('status', 'running'), 600);
     this.emit('validation', { code: 10, name: 'CameraTuning', ok: false, tuning: true, hint: '' });
     setTimeout(() => this.emit('validation', { code: 0, name: 'Ok', ok: true, tuning: false, hint: '' }), 1200);
     this.timer = setInterval(() => {
       const nowS = (performance.now() - t0) / 1000;
       const landmarks = [], talking = [], expression = [];
-      for (let k = 2; k >= 0; k--) {
+      if (fps < 30 && Math.random() > fps / 30) return;
+      for (let k = fps < 30 ? 0 : 2; k >= 0; k--) {
         const t = nowS - k / 30;
         const ts = Math.round((Date.now() / 1000 - k / 30) * 1e6);
         landmarks.push({ value: this.points(t), stable: true, timestamp: ts });
         frame++;
-        if (frame % 3 === 0) talking.push({ detected: this.talk && Math.random() < 0.3, stable: true, timestamp: ts });
-        if (frame % 6 === 0) {
+        if (frame % (fps < 30 ? 1 : 3) === 0) talking.push({ detected: this.talk && Math.random() < 0.3, stable: true, timestamp: ts });
+        if (frame % (fps < 30 ? 1 : 6) === 0) {
           const happy = this.smile ? 80 + Math.random() * 15 : 5 + Math.random() * 10;
           expression.push({ stable: true, timestamp: ts, scores: [{ type: 5, confidence: happy }, { type: 6, confidence: 100 - happy }] });
         }
       }
-      this.emit('metrics', { face: { landmarks, talking, expression } });
-    }, 100);
+      const m = { face: { landmarks, talking, expression } };
+      if (lag) setTimeout(() => { if (this.timer) this.emit('metrics', m); }, lag * 1000 * Math.min(1, nowS / 6)); else this.emit('metrics', m);
+    }, fps < 30 ? 1000 / 30 : 100);
   }
 
   async stop() {

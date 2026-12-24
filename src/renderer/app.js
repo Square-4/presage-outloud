@@ -2,7 +2,7 @@
 
 'use strict';
 
-const { SignalState, Calibration, CardFlow, PHASES, DEFAULTS } = require('./detector');
+const { SignalState, Calibration, CardFlow, PHASES, DEFAULTS, STANDARD } = require('./detector');
 const { parseDeck, buildSession, countDue, grade, SessionQueue } = require('./deck');
 const { LiveSource, NativeSource, SimSource } = require('./signals');
 
@@ -37,7 +37,7 @@ const app = { startGen: 0, stopping: null,
   screen: 'home',
   validation: null,
   lipTrace: [],
-  delays: [], lag: 0,
+  lag: 0, weak: null, weakSince: null, lmPerS: null,
 };
 
 // ---- small helpers ---------------------------------------------------------------------
@@ -126,18 +126,24 @@ function logTrace(m) {
 }
 
 // ---- capture time ----------------------------------------------------------------------
-// On a busy laptop the SDK's readings can arrive seconds late, and several at once. Cards are
-// judged by when the camera saw something, not when the reading arrived: the smallest delay of
-// the last 20 seconds is "on time", and anything above it is lag.
+// On a busy laptop the SDK's readings can arrive seconds late, and several at once. Calibration
+// and cards go by when the camera saw something, not when the reading arrived. Live readings
+// carry the computer's own clock (microseconds since 1970), so their age is known exactly.
 function captureTime(sdkT) {
-  const arrived = nowS();
-  if (sdkT == null || app.config.testVideo) { app.lag = 0; return arrived; } // a test file has its own pace
-  const off = arrived - sdkT, slot = Math.floor(arrived / 2), d = app.delays;
-  if (!d.length || d[d.length - 1].slot !== slot) d.push({ slot, off }); else d[d.length - 1].off = Math.min(d[d.length - 1].off, off);
-  while (d.length && d[0].slot < slot - 10) d.shift();
-  const base = Math.min(...d.map((x) => x.off));
-  app.lag = off - base;
-  return sdkT + base;
+  const age = sdkT != null && sdkT > 1e9 ? Date.now() / 1000 - sdkT : null; // a test file has its own clock
+  app.lag = age != null && age > 0 && age < 60 ? age : 0;
+  return nowS() - app.lag;
+}
+
+// Tracking is weak when readings are late, rare or missing. Then the card says so and offers Space.
+function trackWeakness(t) {
+  const late = app.lag > 1.5, gone = !fresh() || !app.signal.face, few = app.lmPerS != null && app.lmPerS < 4;
+  if (!(late || gone || few)) { app.weakSince = null; app.weak = null; return; }
+  if (app.weakSince == null) app.weakSince = t;
+  if (t - app.weakSince < 1.5) return;
+  const why = gone ? "I can't see your lips" : late ? `Tracking is ${app.lag.toFixed(0)} s behind` : 'Tracking is weak';
+  if (!app.weak) dlog({ ev: 'weak', why, lag: +app.lag.toFixed(2), lmPerS: app.lmPerS });
+  app.weak = why;
 }
 
 function fresh() { return nowS() - app.lastMetricsWall < 1.0; }
@@ -161,7 +167,7 @@ function hintText() {
   const v = app.validation;
   if (!app.source) return '';
   if (!v) return 'Starting the camera...';
-  if (v.ok && app.lag > 1.2) return 'Your laptop is busy: tracking is ' + app.lag.toFixed(0) + ' s behind';
+  if (v.ok && app.lag > 1.2) return 'Laptop busy: close other apps, plug in. Tracking is ' + app.lag.toFixed(0) + ' s behind';
   if (v.ok) return fresh() && app.signal.face ? '' : 'Waiting for face measurements...';
   if (v.name === 'ChestNotVisible') return '';
   return HINTS[v.name] || v.hint || v.name;
@@ -200,7 +206,7 @@ async function startSource(kind, forceBrowser = false) {
   const src = kind === 'sim' ? new SimSource()
     : native ? new NativeSource(host, { lite: app.config.lite, width: app.config.width, height: app.config.height, testVideo: app.config.testVideo })
     : new LiveSource({ apiKey: browserKey, lite: app.config.lite, telemetry: app.config.telemetry, width: app.config.width, height: app.config.height });
-  app.points = null; app.delays = []; app.lag = 0; app.maxLag = 0;
+  app.points = null; app.lag = 0; app.maxLag = 0; app.weak = null; app.weakSince = null; app.lmPerS = null; app.lmPrev = null;
   setPreviewMode(native ? 'points' : 'video');
   app.source = src;
   // Events from a source that has since been replaced (it can still be shutting down) are ignored.
@@ -211,8 +217,9 @@ async function startSource(kind, forceBrowser = false) {
     if (app.signal.ingest(m)) {
       if (app.config.practiceLog) logTrace(m);
       app.lastMetricsWall = nowS();
-      if (calib.active) calib.sample();
-      studyStep(captureTime(app.signal.latestT));
+      const seen = captureTime(app.signal.latestT);
+      if (calib.active) calib.sample(seen);
+      studyStep(seen);
     }
   });
   on('validation', (v) => { if (!app.validation || app.validation.name !== v.name) dlog({ ev: 'validation', name: v.name }); app.validation = v; });
@@ -350,10 +357,13 @@ function renderConsent() {
 // ---- calibration -------------------------------------------------------------------------
 const calib = {
   active: false, phase: -1, phaseStart: 0, data: null, waitingSince: 0, timer: null,
-  sample() {
-    if (this.phase < 0 || this.phase >= PHASES.length) return;
-    if (nowS() - this.phaseStart < 0.7) return; // let the previous phase's movement settle
-    this.data.add(PHASES[this.phase].id, app.signal.snapshot());
+  windows: [], seen: -Infinity, finishSince: null,
+  // Sorted by when the camera saw it: a late reading of you counting still belongs to "count".
+  sample(seen) {
+    this.seen = seen;
+    // skip the first moments of a phase: people need time to react, and movement to settle
+    const w = this.windows.find((x) => seen >= x.start + 0.7 && seen < x.end);
+    if (w) this.data.add(w.id, app.signal.snapshot());
   },
 };
 
@@ -364,7 +374,7 @@ function renderPhases() {
     const li = document.createElement('li');
     li.className = i < calib.phase ? 'done' : i === calib.phase ? 'active' : '';
     li.innerHTML = '<div class="fill"></div><span></span>';
-    li.querySelector('span').textContent = `${i + 1}. ${p.id === 'quiet' ? 'Stay quiet' : p.id === 'speak' ? 'Count out loud' : 'Smile'} (${p.seconds}s)`;
+    li.querySelector('span').textContent = `${i + 1}. ${p.id === 'quiet' ? 'Stay quiet' : p.id === 'speak' ? 'Count, lips moving' : 'Smile'} (${p.seconds}s)`;
     ol.appendChild(li);
   });
 }
@@ -377,13 +387,13 @@ async function beginCalibration(kind, forceBrowser = false) {
   $('calib-say').textContent = 'Starting the camera and connecting to Presage. The first start loads the face models and can take 20 seconds on slow internet...';
   // Calibration only starts listening once the new source is running: while the old one shuts
   // down, its last packets would otherwise start the 12-second clock with no face to measure.
-  calib.active = false; calib.phase = -1; calib.data = new Calibration();
+  calib.active = false; calib.phase = -1; calib.data = new Calibration(); calib.windows = []; calib.seen = -Infinity; calib.finishSince = null;
   renderPhases();
   const ok = await startSource(kind, forceBrowser);
   if (ok === 'stale') return;
   if (!ok) { show('home'); return; }
   if (app.screen !== 'calib') { await stopSource(); return; } // cancelled while the camera was starting
-  calib.active = true; calib.waitingSince = nowS();
+  calib.active = true; calib.waitingSince = nowS(); calib.faceSince = null;
   app.mode = 'camera';
   $('calib-say').textContent = 'Waiting for the first face measurements (the SDK warms up for a few seconds)...';
 }
@@ -393,8 +403,15 @@ function calibTick() {
   const t = nowS();
   if (calib.phase === -1) {
     // start once the face has been seen for a moment
-    if (fresh() && app.signal.face) { calib.phase = 0; calib.phaseStart = t; renderPhases(); $('calib-say').textContent = PHASES[0].say; }
+    // and, for up to 10 s, once the readings have caught up (loading the models slows the start)
+    if (calib.faceSince == null && fresh() && app.signal.face) calib.faceSince = t;
+    if (fresh() && app.signal.face && (app.lag < 0.8 || t - calib.faceSince > 10)) { calib.phase = 0; calib.phaseStart = t; calib.windows = [{ id: PHASES[0].id, start: t, end: t + PHASES[0].seconds }]; renderPhases(); $('calib-say').textContent = PHASES[0].say; }
     else if (t - calib.waitingSince > 25) $('calib-say').textContent = 'Still no face measurements. Check the hint on the camera picture, light and distance.';
+    return;
+  }
+  if (calib.phase >= PHASES.length) {
+    // all prompts shown: wait for late readings of the last phase, but never more than 6 s
+    if (calib.seen >= calib.windows[calib.windows.length - 1].end - 0.1 || t - calib.finishSince > 6) finishCalibration();
     return;
   }
   const p = PHASES[calib.phase];
@@ -405,8 +422,10 @@ function calibTick() {
     calib.phase++;
     calib.phaseStart = t;
     renderPhases();
-    if (calib.phase < PHASES.length) $('calib-say').textContent = PHASES[calib.phase].say;
-    else finishCalibration();
+    if (calib.phase < PHASES.length) {
+      calib.windows.push({ id: PHASES[calib.phase].id, start: t, end: t + PHASES[calib.phase].seconds });
+      $('calib-say').textContent = PHASES[calib.phase].say;
+    } else { calib.finishSince = t; $('calib-say').textContent = 'Got it. Checking what I saw...'; }
   }
 }
 
@@ -414,7 +433,7 @@ function finishCalibration() {
   calib.active = false;
   const r = calib.data.result();
   console.log('[outloud] calibration', JSON.stringify(r));
-  dlog({ ev: 'calibration', ok: r.ok, problems: r.problems, thresholds: r.thresholds, stats: r.stats, check: r.check, counts: app.signal.counts });
+  dlog({ ev: 'calibration', lag: +app.lag.toFixed(2), waited: +(nowS() - calib.finishSince).toFixed(1), samples: Object.fromEntries(Object.entries(calib.data.data).map(([k, v]) => [k, v.length])), ok: r.ok, problems: r.problems, thresholds: r.thresholds, stats: r.stats, check: r.check, counts: app.signal.counts });
   app.calibration = r;
   const acts = $('calib-actions');
   acts.textContent = '';
@@ -430,8 +449,23 @@ function finishCalibration() {
       : r.problems.includes('face')
       ? (slow ? `${+app.fpsIn < 1 ? 'Almost no camera frames' : `Only about ${Math.round(+app.fpsIn)} camera frames a second`} reached SmartSpectra, so it kept losing your face. Close other apps and plug in the charger, then try again.`
         : 'I lost your face during calibration. Check the light and distance, then try again.')
-      : "I couldn't see your lips move clearly. Sit a little closer with light on your face, and try again.";
-    btn('Try again', 'primary', () => beginCalibration(kindNow));
+      : "I couldn't see your lips move clearly while you counted. I only watch, so sound doesn't help: sit a little closer, light on your face, and open your mouth as you count.";
+    // The face was visible: don't trap anyone in a retry loop. Standard settings work for most faces.
+    if (!r.problems.includes('face')) {
+      $('calib-say').textContent += ' Or carry on with standard settings.';
+      btn('Start with standard settings', 'primary', async () => {
+        app.calibration = { ...r, thresholds: { ...STANDARD }, standard: true };
+        app.smileOff = !!app.config.lite && kindNow === 'live';
+        $('calib-say').textContent = 'Turning the camera back on...'; acts.textContent = '';
+        const ok = await startSource(kindNow);
+        if (ok === 'stale') return;
+        if (!ok) { show('home'); return; }
+        app.signal.setThresholds(app.calibration.thresholds);
+        dlog({ ev: 'standard-settings' });
+        startStudy('camera');
+      }).focus();
+    }
+    btn('Try again', r.problems.includes('face') ? 'primary' : 'secondary', () => beginCalibration(kindNow));
     btn('Study with keys only', 'ghost', async () => { await stopSource(); startStudy('keys'); });
     return;
   }
@@ -503,6 +537,7 @@ function renderDots() {
   q.queue.forEach((_, k) => { const i = document.createElement('i'); if (k === 0) i.className = 'cur'; dots.appendChild(i); });
 }
 
+const FOG = "Say or mouth it: I'm watching your lips";
 function showCard() {
   if (!study.flow || study.ended) return;
   const card = study.queue.current;
@@ -511,12 +546,12 @@ function showCard() {
   el.className = 'card enter';
   $('card-q').textContent = card.q;
   $('card-answer').textContent = card.a;
-  $('fog-label').textContent = app.mode === 'camera' ? 'Say it first' : 'Answer out loud, then press Space';
+  $('fog-label').textContent = app.mode === 'camera' ? FOG : 'Answer out loud, then press Space';
   $('grade').hidden = true;
   $('stamp').textContent = '';
   study.flow.begin(nowS());
   study.busy = false;
-  study.cardStart = nowS();
+  study.cardStart = nowS(); study.promptKey = null;
   renderDots();
   setPrompt();
   requestAnimationFrame(() => requestAnimationFrame(() => { el.className = 'card'; }));
@@ -526,11 +561,13 @@ function setPrompt() {
   const f = study.flow, p = $('prompt');
   if (!f) return;
   if (f.state === 'ask') {
-    const long = nowS() - study.cardStart > 15;
+    const long = nowS() - study.cardStart > 8;
     p.innerHTML = app.mode === 'camera'
-      ? (long ? 'Not sure? Say <b>"pass"</b> and the answer will show.' : '<b>Say the answer</b> out loud, or mouth it.')
+      ? (app.weak ? `<b>${app.weak}.</b> Press <kbd>Space</kbd> to show the answer.`
+        : long ? "Didn't catch that? Move your lips clearly, or press <kbd>Space</kbd> to show the answer."
+          : '<b>Move your lips</b> as you answer. I watch, I can\'t hear. <kbd>Space</kbd> shows the answer any time.')
       : 'Say your answer, then press <kbd>Space</kbd>.';
-  } else if (f.state === 'speaking') p.innerHTML = 'I can see you answering... <b>stop when you are done</b>.';
+  } else if (f.state === 'speaking') p.innerHTML = app.weak ? `<b>${app.weak}.</b> Press <kbd>Space</kbd> to show the answer.` : 'I can see you answering... <b>stop when you are done</b>.';
   else if (f.state === 'revealed') p.innerHTML = f.spokenFirst ? 'You said it first. Were you right?' : 'Revealed. Were you right?';
   else p.textContent = '';
 }
@@ -548,7 +585,7 @@ function onFlowEvent(ev, byCamera = false) {
     setPrompt();
   }
   if (ev === 'smiled') {
-    el.classList.remove('armed'); $('fog-label').textContent = 'Say it first';
+    el.classList.remove('armed'); $('fog-label').textContent = FOG;
     $('prompt').innerHTML = 'That looked like a smile. <b>Say the answer</b> first.';
   }
   if (ev === 'got' || ev === 'again') finishCard(ev === 'got', byCamera);
@@ -599,8 +636,7 @@ function changeGrade(got) {
 function studyStep(t) {
   const f = study.flow;
   if (app.screen !== 'study' || app.mode !== 'camera' || !f || study.busy) return;
-  // While "Your data" is open the round waits: no reveal or timeout behind the dialog.
-  if ($('privacy').open) { f.lastNow = nowS(); return; }
+  if ($('privacy').open) { f.lastNow = nowS(); return; } // the round waits behind the dialog
   app.maxLag = Math.max(app.maxLag || 0, app.lag);
   const sig = app.signal.snapshot();
   if ((f.state === 'ask' || f.state === 'speaking') && sig.speaking) {
@@ -624,7 +660,8 @@ function studyTick(t) {
   const f = study.flow;
   if (!f || study.busy) return;
   if (app.mode !== 'camera') f.lastNow = t;
-  if (f.state === 'ask' && Math.floor(t - study.cardStart) === 15) setPrompt();
+  const promptKey = `${f.state}|${app.mode === 'camera' ? app.weak || '' : ''}|${t - study.cardStart > 8}`;
+  if ((f.state === 'ask' || f.state === 'speaking') && study.promptKey !== promptKey) { study.promptKey = promptKey; setPrompt(); }
   if (f.state === 'revealed') {
     const total = f.o.gradeWindowS;
     if (Number.isFinite(total)) $('ring-time').style.strokeDashoffset = (175.9 * (1 - f.gradeRemaining() / total)).toFixed(1);
@@ -755,7 +792,7 @@ function renderPrivacyDialog() {
       : '<b>On-device analysis.</b> This run uses the window camera (CAMERA=browser, or the background camera could not open): the window opens the camera, shows your live picture and passes the frames to the Presage SmartSpectra SDK on this computer. Nothing leaves the computer and nothing is saved.') +
       ' Out Loud requests only face landmarks, the talking flag and expressions. It does not request pulse, breathing or HRV.',
     '<b>What Out Loud keeps in memory.</b> Each set of face points is reduced at once to two numbers (lip gap, mouth width) and dropped; only the newest set is held, to draw the preview. The last 4 seconds of lip movement are kept for the meter. Calibration thresholds live in memory and vanish when the app closes.',
-    ...(app.config.practiceLog ? ['<b>Practice mode is on.</b> This run also writes practice.log in the app folder: lip-gap, smile and frame-rate numbers and when each card opened. No images and no face points. Delete it when you are done.'] : []),
+    ...(app.config.practiceLog ? ['<b>Practice mode is on.</b> This run also writes a log in the app\'s logs folder: lip-gap, smile and frame-rate numbers and when each card opened. No images and no face points. Delete it when you are done.'] : []),
     `<b>What is saved to disk.</b> One file, progress.json: for each card, its id, its Leitner box and when it is due again. No images, video, face data or signal values. Delete it with the button below.`,
     `<b>Network.</b> The SDK sends your API key to Presage to authenticate the session, and Presage counts usage credits. SDK telemetry (aggregate session summaries, never frames or measured values) is ${tel ? 'ON because TELEMETRY=on is set in .env' : 'off (enableTelemetry: false); set TELEMETRY=on in .env to share it'}.`,
     '<b>AI.</b> Out Loud uses no AI service and never calls the SDK\'s LLM Insights. Presage documents automatic Insights built from pulse, HRV and breathing values; Out Loud requests none of those, and the study screen counts any insight packet that still arrives.',
@@ -784,6 +821,11 @@ function logicTick() {
     lastDlog = t;
     dlog({ ev: 'sig', screen: app.screen, fresh: fresh(), face: sig.face, act: +sig.activity.toFixed(3), thr: +app.signal.opts.speakActivity.toFixed(3),
       talking: sig.talking, happy: sig.happy == null ? null : +sig.happy.toFixed(0), width: sig.width == null ? null : +sig.width.toFixed(3), counts: app.signal.counts });
+  }
+  if (app.source) {
+    const n = app.signal.counts.landmarks;
+    if (!app.lmPrev || t - app.lmPrev.t > 3) { if (app.lmPrev) app.lmPerS = +((n - app.lmPrev.n) / (t - app.lmPrev.t)).toFixed(1); app.lmPrev = { t, n }; }
+    trackWeakness(t);
   }
   if (app.screen === 'calib') calibTick();
   if (app.screen === 'study' && !$('privacy').open) studyTick(t);
@@ -828,7 +870,7 @@ window.addEventListener('keydown', (e) => {
     e.preventDefault();
     const wasSpeaking = f.state === 'speaking'; // the lips had already started the answer
     const ev = f.reveal(nowS());
-    if (ev) { if (wasSpeaking && app.mode === 'camera') f.spokenFirst = true; study.reveals.manual++; dlog({ ev: 'card', what: 'space', wasSpeaking, quiet: +f.quiet.toFixed(2), sinceSpeech: f.lastSpeech == null ? null : +(nowS() - f.lastSpeech).toFixed(2) }); onFlowEvent(ev); }
+    if (ev) { if (wasSpeaking && app.mode === 'camera') f.spokenFirst = true; study.reveals.manual++; dlog({ ev: 'card', what: 'space', wasSpeaking, spoke: +f.spoke.toFixed(2), peak: +f.peak.toFixed(3), thr: +app.signal.opts.speakActivity.toFixed(3), lag: +app.lag.toFixed(2), weak: app.weak, quiet: +f.quiet.toFixed(2), sinceSpeech: f.lastSpeech == null ? null : +(nowS() - f.lastSpeech).toFixed(2) }); onFlowEvent(ev); }
   }
   else if ((k === 'y' || k === 'arrowright' || k === 'enter') && f.state === 'revealed') { const ev = f.grade(true); if (ev) { study.grades.keys++; onFlowEvent(ev); } }
   else if ((k === 'n' || k === 'arrowleft' || k === 'backspace') && f.state === 'revealed') { const ev = f.grade(false); if (ev) { study.grades.keys++; onFlowEvent(ev); } }
@@ -852,6 +894,13 @@ async function boot() {
   renderDecks();
   renderConsent();
   renderPrivacyMini();
+  // On battery this kind of laptop slows down by a third or more, and the SDK needs all of it.
+  if (navigator.getBattery && !app.config.web) {
+    navigator.getBattery().then((b) => {
+      const say = () => { $('power-note').hidden = b.charging; dlog({ ev: 'power', charging: b.charging, level: b.level }); };
+      say(); b.addEventListener('chargingchange', say);
+    }).catch(() => {});
+  }
   $('btn-camera').onclick = () => beginCalibration('live');
   $('btn-sim').onclick = () => beginCalibration('sim');
   $('btn-keys').onclick = async () => { await stopSource(); app.smileOff = true; startStudy('keys'); };
