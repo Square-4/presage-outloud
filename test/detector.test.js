@@ -256,7 +256,8 @@ test('calibration knows whether the counting showed lip movement, and can keep o
   for (let i = 0; i < 60; i++) c.add('speak', { face: true, activity: 0.02, at: i / 10 });
   assert.equal(c.sawLips(), false);                    // like the flat webcam round of 24 Dec
   for (let i = 60; i < 110; i++) c.add('speak', { face: true, activity: 0.2, at: i / 10 });
-  c.keepSpeakFrom(5);
+  assert.equal(c.wasStill(), true);
+  c.keepFrom('speak', 5);
   assert.equal(c.data.speak.length, 60);
   assert.equal(c.sawLips(0.4), true);
 });

@@ -383,7 +383,7 @@ const calib = {
   },
 };
 const CHECK = -2; // calib.phase while waiting for "open your mouth wide"
-const SPEAK_MAX_S = 18;
+const STEP_MAX_S = { quiet: 14, speak: 18 };
 
 function resetCalibration() {
   calib.phase = -1; calib.data = new Calibration(); calib.windows = []; calib.seen = -Infinity; calib.finishSince = null;
@@ -474,11 +474,13 @@ function calibTick() {
   }
   const w = calib.windows[calib.windows.length - 1];
   const longer = () => w.end - w.start > p.seconds + 0.5; // the step was extended
-  if (p.id === 'speak' && t >= w.end - 0.1 && w.end - w.start < SPEAK_MAX_S && !calib.data.sawLips(longer() ? 0.4 : 0.75)) {
-    w.end += 1; // keep going until the lips have been seen moving; judge only the latest part
-    calib.data.keepSpeakFrom(w.end - p.seconds);
+  const met = p.id === 'speak' ? calib.data.sawLips(longer() ? 0.4 : 0.75) : p.id === 'quiet' ? calib.data.wasStill() : true;
+  if (!met && t >= w.end - 0.1 && w.end - w.start < STEP_MAX_S[p.id]) {
+    w.end += 1; // keep going until the lips were still / were seen moving; judge only the latest part
+    calib.data.keepFrom(p.id, w.end - p.seconds);
   }
-  const say = longer() && !calib.data.sawLips() ? "I don't see your lips moving yet. Keep counting, and open your mouth wider on each number." : p.say;
+  const say = p.id === 'quiet' && longer() ? 'Your lips are still moving. Close your mouth and relax: counting comes next.'
+    : p.id === 'speak' && longer() && !calib.data.sawLips() ? "I don't see your lips moving yet. Keep counting, and open your mouth wider on each number." : p.say;
   if ($('calib-say').textContent !== say) $('calib-say').textContent = say;
   const frac = Math.min(1, (t - calib.phaseStart) / (w.end - w.start));
   const li = $('phases').children[calib.phase];
@@ -628,7 +630,7 @@ function setPrompt() {
           : '<b>Move your lips</b> as you answer. I watch, I can\'t hear. <kbd>Space</kbd> shows the answer any time.')
       : 'Say your answer, then press <kbd>Space</kbd>.';
   } else if (f.state === 'speaking') p.innerHTML = app.weak ? `<b>${app.weak}.</b> Press <kbd>Space</kbd> to show the answer.` : 'I can see you answering... <b>stop when you are done</b>.';
-  else if (f.state === 'revealed') p.innerHTML = f.spokenFirst ? 'You said it first. Were you right?' : 'Revealed. Were you right?';
+  else if (f.state === 'revealed') p.innerHTML = f.spokenFirst ? 'You answered first. I can\'t check your words: were you right?' : 'Revealed. Were you right?';
   else p.textContent = '';
 }
 
@@ -837,7 +839,6 @@ function renderMeters(t, sig) {
 function renderPrivacyMini() {
   const live = app.source && app.source.kind === 'live';
   $('privacy-mini').innerHTML =
-    `<b>Microphone:</b> never used<br>` +
     `<b>Video:</b> ${!app.source ? 'camera off' : app.source.native ? 'straight into the SDK on this computer, never to this window; not saved' : 'analysed on this computer, not saved'}<br>` +
     `<b>SDK telemetry:</b> ${app.config && app.config.telemetry ? 'on (TELEMETRY=on)' : 'off'}<br>` +
     `<b>AI insight packets:</b> ${live ? app.insightPackets : 0} received (Out Loud never asks for any)`;

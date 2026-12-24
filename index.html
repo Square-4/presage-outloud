@@ -13,6 +13,7 @@
     <div class="brand"><span class="brand-mark" aria-hidden="true"></span>Out Loud</div>
     <div class="topbar-mid" id="topbar-mid"></div>
     <div class="topbar-right">
+      <span class="chip" title="Out Loud never opens the microphone. It reads your lips from the camera.">No microphone</span>
       <span class="chip" id="chip-source">Camera off</span>
       <button class="link" id="btn-privacy" type="button">Your data</button>
     </div>
@@ -128,8 +129,9 @@
           <div class="sim-note" id="study-sim" hidden>SIMULATED: hold <kbd>T</kbd> talk, <kbd>S</kbd> smile</div>
         </div>
         <div class="sig">
+          <div class="sig-row"><span>Microphone</span><b class="mic-none">none: I read lips, not sound</b></div>
           <div class="sig-row"><span>Lips moving</span><canvas id="study-lips" width="220" height="40"></canvas></div>
-          <div class="sig-row"><span>Talking (seen, not heard)</span><span class="dot" id="dot-talk"></span></div>
+          <div class="sig-row"><span>Talking, by sight</span><span class="dot" id="dot-talk"></span></div>
           <div class="sig-row"><span>Smile</span><div class="bar"><div id="study-smile"></div></div></div>
           <div class="sig-row small muted" id="sig-source">Signals: none</div>
         </div>

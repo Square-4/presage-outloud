@@ -244,8 +244,11 @@ class Calibration {
     return isNum(q) && isNum(s) && s > q * 1.6 && s - q > 0.03;
   }
 
-  // The counting step was extended: only its latest part should count.
-  keepSpeakFrom(t) { this.data.speak = this.data.speak.filter((x) => !(x.at < t)); }
+  // Were the lips still during the quiet part?
+  wasStill() { const q = quantile(this.data.quiet.map((x) => x.activity), 0.9); return !isNum(q) || q <= MOVED_WHILE_QUIET; }
+
+  // A step was extended: only its latest part should count.
+  keepFrom(id, t) { this.data[id] = this.data[id].filter((x) => !(x.at < t)); }
 
   result() {
     const q = this.data.quiet, s = this.data.speak, m = this.data.smile;
