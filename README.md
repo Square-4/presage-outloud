@@ -63,7 +63,7 @@ mode needs both at the same moment (`src/renderer/words.js`):
    node", "S A node"; "one twenty over eighty") is scored against your sound and against silence; the gain is the fit. That
    survives accents: "synodrile node" would fail a transcript, but the sound still fits *sinoatrial node* far better than
    anything else. For numbers, the nearby numbers compete, so 216 doesn't pass for 206.
-2. SmartSpectra says whether your lips were moving, or its talking flag was on, for at least 35% of that phrase. If not,
+2. SmartSpectra says whether your lips were moving, or its talking flag was on, for at least 35% of that phrase (or your lips themselves for 35% of any one second in it, so background noise can't hide a short answer). If not,
    the card stays shut: "I heard the right answer, but your lips weren't moving."
 
 After `Space`, a smile doesn't count until the answer has been heard. If there is no microphone, the round carries on in
