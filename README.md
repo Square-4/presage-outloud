@@ -43,7 +43,7 @@ the SDK's face points, never the picture.*
 | Signal (live) | What Out Loud does with it |
 |---|---|
 | `face.landmarks` | Each set is reduced at once to two numbers: inner-lip gap (averaged over five point pairs) and mouth width (in eye-distance units, so distance to the camera doesn't matter). Lip **movement** per second says "speaking". The points are then dropped. |
-| `face.talking` | Also counts as speaking. Either signal is enough to start an answer; if only one of them still says "talking" after you stop, the answer opens a little later instead of staying hidden. |
+| `face.talking` | Also counts as speaking: either signal is enough to start an answer, and if only one of them still says "talking" after you stop, the answer opens a little later instead of staying hidden. In Speak mode it never vouches that it was you: only the lip points do. |
 | `face.expression` (HAPPY) | A HAPPY score above your personal threshold, held for 0.7 s, grades the card "got it". While the answer is hidden it does the opposite job: lip movement that turns out to be a smile is not an answer. |
 | validation status | Shown on the preview as plain hints ("More light on your face, please"). |
 
@@ -63,8 +63,11 @@ mode needs both at the same moment (`src/renderer/words.js`):
    node", "S A node"; "one twenty over eighty") is scored against your sound and against silence; the gain is the fit. That
    survives accents: "synodrile node" would fail a transcript, but the sound still fits *sinoatrial node* far better than
    anything else. For numbers, the nearby numbers compete, so 216 doesn't pass for 206.
-2. SmartSpectra says whether your lips were moving, or its talking flag was on, for at least 35% of that phrase (or your lips themselves for 35% of any one second in it, so background noise can't hide a short answer). If not,
-   the card stays shut: "I heard the right answer, but your lips weren't moving."
+2. **Was it you?** SmartSpectra's lip points must have been moving for at least 35% of some one second of that phrase
+   (one second, because room noise can stretch a phrase around a short answer). If not, the card stays shut: "I heard the
+   right answer, but your lips weren't moving." The SDK's talking flag doesn't count here: in the author's logged rounds it
+   was often on over still lips. Counting it, 175 of 1,552 two-second stretches with a still mouth would have passed;
+   lip points alone let 55 through.
 
 After `Space`, a smile doesn't count until the answer has been heard. If there is no microphone, the round carries on in
 Silent mode and says so. `M` switches between the two during a round.

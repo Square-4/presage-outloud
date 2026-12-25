@@ -276,7 +276,7 @@ async function startSource(kind, forceBrowser = false) {
       const seen = captureTime(app.signal.latestT);
       if (m.face && m.face.landmarks && m.face.landmarks.length) app.posture = postureTip(m.face);
       const lips = app.signal.snapshot();
-      app.words.sawLips(Date.now() - app.lag * 1000, lips.byLips || lips.talking, lips.byLips);
+      app.words.sawLips(Date.now() - app.lag * 1000, lips.byLips);
       if (calib.active) calib.sample(seen);
       studyStep(seen);
     }

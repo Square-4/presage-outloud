@@ -5,9 +5,10 @@
 'use strict';
 
 const WORDS = Object.freeze({
-  lipShare: 0.35,       // lips moving (or the SDK's talking flag) for at least this share of the phrase
-  burstMs: 1000,        // ...or the lips themselves (not the flag) for burstShare of any one second in it:
-  burstShare: 0.35,     // room noise can stretch a phrase to 5 s around a one-second answer
+  // The lips must move for burstShare of some one second of the phrase. Not of the whole phrase: room noise can
+  // stretch it to 5 s around a one-second answer. Not the SDK's talking flag: it is often on over still lips.
+  burstMs: 1000,
+  burstShare: 0.35,
   marginMs: 250,        // sound and picture never line up exactly
   waitLipsMs: 4000,     // camera readings can arrive late on a busy laptop
   keepLipsMs: 20000,
@@ -19,10 +20,9 @@ class WordCheck {
 
   setCard(id, now) { this.card = id; this.since = now; this.pending = null; }
 
-  // One camera reading: were the lips moving at time t? `moving` may come from the SDK's talking flag,
-  // `byLips` only from the lip points.
-  sawLips(t, moving, byLips = false) {
-    this.lips.push({ t, moving: !!moving, byLips: !!byLips });
+  // One camera reading: were the lips (the points, not the talking flag) moving at time t?
+  sawLips(t, moving) {
+    this.lips.push({ t, moving: !!moving });
     while (this.lips.length && this.lips[0].t < t - this.o.keepLipsMs) this.lips.shift();
   }
 
@@ -50,10 +50,9 @@ class WordCheck {
     if (newest < p.end && now - p.at < this.o.waitLipsMs) return null;
     this.pending = null;
     const seen = this.lips.filter((x) => x.t >= p.start - this.o.marginMs && x.t <= p.end + this.o.marginMs);
-    const share = seen.length ? seen.filter((x) => x.moving).length / seen.length : null;
-    const burst = this._burst(seen);
-    const type = share == null ? 'nolips' : share >= this.o.lipShare || burst >= this.o.burstShare ? 'right' : 'notyou';
-    return { type, text: p.text, conf: p.conf, share, burst };
+    const share = seen.length ? this._burst(seen) : null;
+    const type = share == null ? 'nolips' : share >= this.o.burstShare ? 'right' : 'notyou';
+    return { type, text: p.text, conf: p.conf, share };
   }
 
   // The largest share of lip movement within any one second of these readings.
@@ -63,7 +62,7 @@ class WordCheck {
     for (let i = 0; i < seen.length; i++) {
       if (i && last - seen[i].t < this.o.burstMs * 0.8) break; // too little left to fill a second
       const w = seen.filter((x) => x.t >= seen[i].t && x.t < seen[i].t + this.o.burstMs);
-      if (w.length >= 4) best = Math.max(best, w.filter((x) => x.byLips).length / w.length);
+      if (w.length >= Math.min(4, seen.length)) best = Math.max(best, w.filter((x) => x.moving).length / w.length);
     }
     return best;
   }

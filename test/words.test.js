@@ -45,16 +45,15 @@ test('the right words count only from your own lips', () => {
   assert.equal(w.tick(NOW), null, 'decided once');
 });
 
-test('a short answer inside a long noisy phrase counts; the talking flag alone does not', () => {
-  const run = (from, to, byLips) => {
+test('a short answer inside a long noisy phrase counts; a twitch does not', () => {
+  const run = (from, to) => {
     const w = new WordCheck(); w.setCard('a', T0);
-    for (let t = T0; t <= T0 + 7000; t += 40) { const m = t >= T0 + from && t <= T0 + to; w.sawLips(t, m, m && byLips); }
+    for (let t = T0; t <= T0 + 7000; t += 40) w.sawLips(t, t >= T0 + from && t <= T0 + to);
     w.heard(phrase('a', 0.8, T0 + 1000, 5000), T0 + 6600);
     return w.tick(T0 + 6600).type;
   };
-  assert.equal(run(4500, 5300, true), 'right');
-  assert.equal(run(4500, 5300, false), 'notyou');
-  assert.equal(run(4500, 4700, true), 'notyou', 'a twitch is not an answer');
+  assert.equal(run(4500, 5300), 'right');
+  assert.equal(run(4500, 4700), 'notyou');
 });
 
 test('other answers, other words and late results do not open the card', () => {
