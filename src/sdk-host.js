@@ -23,6 +23,7 @@ let sdk = null;
 let sent = 0, dropped = 0;
 let framesTimer = null;
 let stopping = false;
+let last = null; // options of the current session, for restart()
 
 function post(msg) { try { port.postMessage(msg); } catch { /* parent gone */ } }
 function nameOf(table, value) {
@@ -30,7 +31,7 @@ function nameOf(table, value) {
   return String(value);
 }
 
-async function stop() {
+async function stop(quiet) {
   stopping = true;
   clearInterval(framesTimer); framesTimer = null;
   const s = sdk; sdk = null;
@@ -38,11 +39,12 @@ async function stop() {
     try { await s.stopAsync(); } catch { /* not running */ }
     try { await s.destroy(); } catch { /* already gone */ }
   }
-  post({ kind: 'stopped' });
+  if (!quiet) post({ kind: 'stopped' });
 }
 
 async function start(o) {
-  if (sdk) await stop();
+  if (sdk) await stop(true);
+  last = o;
   stopping = false; sent = 0; dropped = 0;
   const metrics = [S.MetricType.FACE_LANDMARKS, S.MetricType.TALKING];
   if (o.expressions) metrics.push(S.MetricType.EXPRESSIONS);
@@ -80,10 +82,10 @@ async function start(o) {
 }
 
 async function restart() {
-  // After a dropped connection (kError + NetworkError): rebuild and start again.
-  if (!sdk || stopping) return;
-  try { sdk.reset(); sdk.start(); post({ kind: 'restarted' }); }
-  catch (e) { post({ kind: 'startFailed', code: e && e.code, name: 'RestartFailed', message: String((e && e.message) || e) }); }
+  // After a dropped connection (kError + NetworkError): a new SDK object. reset() + start() on the old one
+  // failed every time a real connection dropped.
+  if (!sdk || stopping || !last) return;
+  await start(last);
 }
 
 // If the app's main process dies without saying goodbye (a crash, or being killed), this
