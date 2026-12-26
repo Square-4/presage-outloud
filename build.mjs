@@ -22,6 +22,9 @@ await build({
   logLevel: 'warning',
 });
 
+// The no-install page (docs/, served by GitHub Pages) runs the app's own Speak-mode rule.
+await build({ entryPoints: ['src/try/try.js'], bundle: true, outfile: 'docs/try.js', platform: 'browser', format: 'iife', logLevel: 'warning' });
+
 // For the browser-only simulator (npm run web): the decks as one JSON file.
 mkdirSync('dist', { recursive: true });
 const decks = readdirSync('decks').filter((f) => /\.(txt|md)$/i.test(f)).sort()

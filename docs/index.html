@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Out Loud: try to cheat the flashcard</title>
+  <meta name="description" content="A flashcard that opens only when it hears the right answer from your own lips. Try to cheat it: no camera, no install.">
+  <meta property="og:title" content="Try to cheat the flashcard">
+  <meta property="og:description" content="It opens only when it hears the right answer from your own lips.">
+  <meta property="og:image" content="https://square-4.github.io/presage-outloud/cover.png">
+  <link rel="stylesheet" href="./try.css">
+</head>
+<body>
+  <header>
+    <div class="brand"><span class="mark" aria-hidden="true"></span>Out Loud</div>
+    <span class="chip">Simulated: no camera or microphone here</span>
+  </header>
+  <main>
+    <h1>Try to cheat the flashcard.</h1>
+    <p class="lede">It opens only when it hears the right answer <em>from your own lips</em>.</p>
+
+    <div class="stage">
+      <section>
+        <article class="card" id="card">
+          <h2 id="q"></h2>
+          <div class="ans"><p id="a"></p><div class="fog"><span id="fog"></span></div><div class="stamp" aria-hidden="true">GOT IT</div></div>
+          <div class="bubble" id="bubble" hidden></div>
+        </article>
+        <p class="msg" id="msg" role="status" aria-live="polite"></p>
+        <div class="acts" id="acts">
+          <button id="do-mumble" type="button">Mumble something</button>
+          <button id="do-phone" type="button">Let your phone say it</button>
+          <button id="do-say" type="button" class="primary">Say it yourself</button>
+        </div>
+        <button id="do-smile" type="button" class="primary wide" hidden>Smile</button>
+      </section>
+
+      <aside>
+        <div class="face" aria-hidden="true">
+          <svg viewBox="0 0 200 90" id="mouth">
+            <g class="talk"><ellipse id="outer" cx="100" cy="45" rx="46" ry="14"/><ellipse id="inner" cx="100" cy="45" rx="34" ry="2"/></g>
+            <path class="grin" d="M50 36 Q100 92 150 36 Q100 58 50 36 Z"/>
+          </svg>
+          <svg viewBox="0 0 200 40" class="line"><line x1="0" y1="28" x2="200" y2="28"/><polyline id="trace"/></svg>
+        </div>
+        <div class="lamp" id="words"><i></i><div><b>Right words?</b><span id="words-text"></span></div></div>
+        <div class="lamp" id="lips"><i></i><div><b>Your lips?</b><span id="lips-text"></span></div></div>
+        <p class="rule">Both, at the same moment, or it stays shut.</p>
+        <p class="count" id="count">0 cheats stopped</p>
+      </aside>
+    </div>
+
+    <section class="about">
+      <p><b>What is real here:</b> the rule. This page runs the same check as the desktop app
+        (<a href="https://github.com/Square-4/presage-outloud/blob/main/src/renderer/words.js">words.js</a>). The lips and the
+        voice are made up, so it works without a camera.</p>
+      <p><b>In the app,</b> the lips are yours, read live by the Presage SmartSpectra SDK, and a small offline speech model checks
+        the words. <a href="https://github.com/Square-4/presage-outloud">Get the app on GitHub</a>.</p>
+    </section>
+  </main>
+  <script src="./try.js"></script>
+</body>
+</html>

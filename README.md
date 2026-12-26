@@ -11,6 +11,9 @@ click. There are two ways to answer:
   *your* lips saying it. Mumbling doesn't open it. Neither does a friend, or a phone, saying the answer for you.
 - **Silent** (camera only): for a library. Mouth the answer; when your lips stop, the fog clears and you judge yourself.
 
+**[Try to cheat it in your browser](https://square-4.github.io/presage-outloud/)**: no camera, no install. The signals there are
+simulated, but the page runs the app's real Speak-mode rule (`src/renderer/words.js`).
+
 Entry for the DEV [Presage SmartSpectra SDK Challenge: Round Two](https://dev.to/challenges/presage-2026-12-09).
 
 ![Answering a card: the lips are moving, the SDK's talking flag is on, the answer is still fogged](docs/answering.png)
